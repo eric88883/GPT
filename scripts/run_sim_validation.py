@@ -15,7 +15,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from itpe import calibration, config as C, diagnostics as D, null, paths, sim  # noqa: E402
+from itpe import calibration, config as C, diagnostics as D, null, paths, scoring, shape, sim  # noqa: E402
 
 TRAIN = 500
 N = 2500
@@ -96,6 +96,56 @@ def main():
         print(f"  {row.name} ({row.distance:+.4f}): {picks}; "
               f"typical arrival {C.minute_to_clock(round(row.median_arrival_minute))} if reached")
     print("  First touched: " + ", ".join(f"{k} {p:.2f}" for k, p in tt.first_touch.items()))
+
+    shape_section()
+
+
+def shape_case(label, seed, momentum, train=1000, n=3000):
+    s = sim.simulate(n, seed=seed, momentum=momentum)
+    rv = paths.realized_vol(s)
+    v = paths.vol_forecast(rv)
+    w = paths.fit_profile(s.slice(0, train))
+    err = paths.fit_vol_error(rv[:train], v[:train])
+    u = shape.standardized_returns(s, v, w)
+    model = shape.fit(u[:train], paths.k2(rv[:train], v[:train]))
+    sc = scoring.evaluate(s.slice(train), v[train:], w, err, model)
+    tb = scoring.tier_b(sc)
+    c50, c90 = sc.cover50.mean(axis=0), sc.cover90.mean(axis=0)
+    pers = D.persistence_test(u[train:], model.basis)
+    print(f"\n-- {label}: {train} sessions to fit, {sc.n} scored --")
+    print(f"  Shrinkage chosen: covariance weight {model.lam}, drift weight {model.kappa}"
+          + ("  (model equals the random-walk baseline)" if model.is_null else ""))
+    changes = [int((np.diff(np.sign(b)) != 0).sum()) for b in model.basis]
+    print(f"  Descriptive shapes: variance shares {np.round(model.basis_share, 3).tolist()}, bends {changes}")
+    print(f"  Tier A band coverage across the 30 update times: 50% band {c50.min():.3f} to {c50.max():.3f}, "
+          f"90% band {c90.min():.3f} to {c90.max():.3f}")
+    sig = int(tb.crps.significant.sum())
+    print(f"  Tier B: {'PASS' if tb.passed else 'no pass'}; path skill significant at {sig} of {C.BUCKETS} update times; "
+          f"positive in {tb.years_positive} of {tb.years} simulated years")
+    for b in (2, 10, 20, 28):
+        print(f"    {C.minute_to_clock(b * C.BUCKET_MINUTES)}: path skill {100 * tb.crps.skill[b]:+.2f}% "
+              f"[{100 * tb.crps.lo[b]:+.2f}, {100 * tb.crps.hi[b]:+.2f}]   direction skill {100 * tb.brier.skill[b]:+.2f}% "
+              f"[{100 * tb.brier.lo[b]:+.2f}, {100 * tb.brier.hi[b]:+.2f}]")
+    print(f"  Persistence: first half to second half correlation {pers.half_to_half:+.3f} (p {pers.half_to_half_p:.3f}); "
+          f"day to day by shape {np.round(pers.day_to_day, 3).tolist()} (smallest p {pers.day_to_day_p.min():.3f})")
+    return s, v, w, err, model
+
+
+def shape_section():
+    print("\n== Shape model and 15-minute updater (Tiers A and B) ==")
+    shape_case("random walk", 11, 0.0)
+    shape_case("momentum 0.08", 12, 0.08)
+    s, v, w, err, model = shape_case("momentum 0.25", 13, 0.25)
+    d, minute = 1500, 180
+    mult = paths.vol_multiplier_posterior(s.minute_returns()[d, :minute], v[d], w, err)
+    up = shape.update(model, s.logp[d, : minute + 1], v[d], w, mult)
+    print(f"\n  Example update at {C.minute_to_clock(minute)} Pacific (momentum 0.25 case, one session):")
+    print(f"    range used {up.range_used:.2f} of expected; volatility clock {up.clock_used:.0%} elapsed")
+    print(f"    P(close above now) {up.p_close_above_now:.2f}; P(close above open) {up.p_close_above_open:.2f}")
+    print(f"    expected move to close {up.expected_path[-1]:+.5f}; 50% band [{up.band50[0, -1]:+.5f}, {up.band50[1, -1]:+.5f}]; "
+          f"90% band [{up.band90[0, -1]:+.5f}, {up.band90[1, -1]:+.5f}]")
+    print(f"    shape scores so far {np.round(up.score_so_far, 1).tolist()}; expected at close {np.round(up.score_mean, 1).tolist()} "
+          f"(sd {np.round(up.score_sd, 1).tolist()})")
 
 
 if __name__ == "__main__":

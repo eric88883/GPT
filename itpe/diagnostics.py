@@ -123,3 +123,40 @@ def wavelet_variance_test(x: np.ndarray, levels=(1, 2, 3, 4), n_sur: int = 500, 
     obs = _haar_variance(x, levels)
     sur = np.array([_haar_variance(s, levels) for s in _surrogates(x, n_sur, rng)])
     return _band(obs, sur, [f"{15 * 2 ** (j - 1)}min" for j in levels])
+
+
+# --- 14.2 persistence test ---------------------------------------------------
+
+@dataclass
+class Persistence:
+    day_to_day: np.ndarray      # per shape: correlation of a day's score with the next day's
+    day_to_day_p: np.ndarray
+    half_to_half: float         # correlation of first-half return with second-half return
+    half_to_half_p: float
+
+
+def persistence_test(x: np.ndarray, basis: np.ndarray, n_perm: int = 1000, seed: int = 0) -> Persistence:
+    """Do shapes persist? A spectral peak or a clean-looking shape is not enough.
+
+    Day to day: each shape's end-of-session score against the next session's,
+    with the session order permuted as the reference. Within the day: the
+    first half's return against the second half's, with the second halves
+    permuted across sessions as the reference.
+    """
+    rng = np.random.default_rng(seed)
+    scores = np.cumsum(x, axis=1) @ basis.T
+
+    def corr(a, b):
+        a, b = a - a.mean(axis=0), b - b.mean(axis=0)
+        return (a * b).sum(axis=0) / np.sqrt((a**2).sum(axis=0) * (b**2).sum(axis=0))
+
+    obs = corr(scores[:-1], scores[1:])
+    perm = np.array([corr(scores[:-1], scores[rng.permutation(len(scores))][1:]) for _ in range(n_perm)])
+    p_dd = (1 + (np.abs(perm) >= np.abs(obs)).sum(axis=0)) / (1 + n_perm)
+
+    h = x.shape[1] // 2
+    first, second = x[:, :h].sum(axis=1), x[:, h:].sum(axis=1)
+    o = float(corr(first, second))
+    pr = np.array([corr(first, rng.permutation(second)) for _ in range(n_perm)])
+    p_hh = float((1 + (np.abs(pr) >= abs(o)).sum()) / (1 + n_perm))
+    return Persistence(obs, p_dd, o, p_hh)

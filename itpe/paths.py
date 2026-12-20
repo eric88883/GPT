@@ -82,3 +82,21 @@ def session_paths(sessions, v: np.ndarray) -> np.ndarray:
     """Normalized paths x(b), b = 0..BUCKETS, in units of V. NaN rows where V is NaN."""
     closes = sessions.logp[:, :: C.BUCKET_MINUTES]
     return (closes - closes[:, :1]) / v[:, None]
+
+
+def vol_multiplier_posterior_many(minute_returns: np.ndarray, minute: int, v: np.ndarray, w: np.ndarray, err: VolError):
+    """`vol_multiplier_posterior` for many sessions at one minute. Returns (means, sds)."""
+    n = minute_returns.shape[0]
+    if minute == 0:
+        return np.full(n, err.mean), np.full(n, err.sd)
+    realized = np.sqrt((minute_returns[:, :minute] ** 2).sum(axis=1))
+    obs = np.log(np.maximum(realized, 1e-12) / (v * np.sqrt(w[:minute].sum())))
+    obs_var = 1.0 / (2.0 * minute)
+    prec = 1 / err.sd**2 + 1 / obs_var
+    return (err.mean / err.sd**2 + obs / obs_var) / prec, np.full(n, np.sqrt(1 / prec))
+
+
+def k2(rv: np.ndarray, v: np.ndarray) -> float:
+    """Training mean of (realized volatility / forecast V) squared."""
+    ok = ~np.isnan(v)
+    return float(((rv[ok] / v[ok]) ** 2).mean())
