@@ -37,7 +37,15 @@ def _r(x, nd=2):
 
 
 def build_case(label: str, note: str, seed: int, momentum: float, train: int = 1000, n: int = 3000) -> dict:
-    s = sim.simulate(n, seed=seed, momentum=momentum)
+    """A case from simulated sessions."""
+    return case_from_sessions(sim.simulate(n, seed=seed, momentum=momentum), label, note, train)
+
+
+def case_from_sessions(
+    s, label: str, note: str, train: int, banner: str = "Simulated data, not NQ.", kind: str = "simulated",
+    session_index: int | None = None, day_label: str | None = None, block: int = 250, block_name: str = "simulated years",
+) -> dict:
+    """Run the pipeline on any sessions (simulated or real) and package one session for the page."""
     rv = paths.realized_vol(s)
     v = paths.vol_forecast(rv)
     w = paths.fit_profile(s.slice(0, train))
@@ -48,7 +56,7 @@ def build_case(label: str, note: str, seed: int, momentum: float, train: int = 1
     ens = shape.bootstrap_models(u[:train], k2, model)
     oos = s.slice(train)
     sc = scoring.evaluate(oos, v[train:], w, err, model)
-    tb = scoring.tier_b(sc)
+    tb = scoring.tier_b(sc, sessions_per_year=block)
     ab = abstain.evaluate(oos, v[train:], w, err, model, ens, tb.passing_buckets)
 
     # Target-odds calibration, for the odds as this case displays them.
@@ -56,8 +64,9 @@ def build_case(label: str, note: str, seed: int, momentum: float, train: int = 1
         cp, co, cn = calibration.collect(oos, v[train:], w, err)
         calib_source = "baseline formula"
     else:
-        part = s.slice(train, train + 500)
-        res = calibration.shape_target_skill(part, v[train : train + 500], w, err, model)
+        stop = min(train + 500, s.n)
+        part = s.slice(train, stop)
+        res = calibration.shape_target_skill(part, v[train:stop], w, err, model)
         cp, co, cn = res["preds"], res["outcomes"], part.n
         calib_source = "shape model simulation"
     rel = calibration.reliability(cp, co, cn)
@@ -67,8 +76,9 @@ def build_case(label: str, note: str, seed: int, momentum: float, train: int = 1
               for a, b, c in zip(rel.mean_pred, rel.freq, rel.count) if c >= 50],
     )
 
-    d = _pick_session(s, train)
+    d = _pick_session(s, train) if session_index is None else session_index % s.n
     logp, vd = s.logp[d], v[d]
+    hi_series, lo_series = s.extremes()
     minute_r = s.minute_returns()[d]
     levels_abs = {"Overnight high": s.on_high[d], "Overnight low": s.on_low[d]}
     snaps = []
@@ -80,7 +90,7 @@ def build_case(label: str, note: str, seed: int, momentum: float, train: int = 1
         untouched, touched = {}, {}
         for name, lv in levels_abs.items():
             above = lv >= logp[0]
-            hit = logp[: m + 1] >= lv if above else logp[: m + 1] <= lv
+            hit = hi_series[d, : m + 1] >= lv if above else lo_series[d, : m + 1] <= lv
             if hit.any():
                 touched[name] = int(np.argmax(hit))
             else:
@@ -120,7 +130,7 @@ def build_case(label: str, note: str, seed: int, momentum: float, train: int = 1
             mult=[round(float(mult[0]), 4), round(float(mult[1]), 4)],  # for the in-page trade check
         ))
     return dict(
-        label=label, note=note,
+        label=label, note=note, banner=banner, kind=kind, day=day_label, block_name=block_name,
         path=_r(np.exp(logp), 1), snaps=snaps,
         # Inputs for the in-page target-and-stop check, which runs the baseline in the browser.
         v=round(float(vd), 6), profile=_r(w, 7),
@@ -166,8 +176,17 @@ def _encode_map(wm: "wavelet.WaveletMap", group: int = 3) -> list[str]:
 
 
 def build_diagnostic_case(label: str, note: str, window: int = 120, train: int = 1000, n: int = 3000, **sim_kw) -> dict:
-    s = sim.simulate(n, **sim_kw)
+    """A diagnostics case from simulated sessions."""
+    return diagnostic_case_from_sessions(sim.simulate(n, **sim_kw), label, note, window, train)
+
+
+def diagnostic_case_from_sessions(s, label: str, note: str, window: int = 120, train: int = 0,
+                                  banner: str = "Simulated data, not NQ.") -> dict:
+    n = s.n
     v = paths.vol_forecast(paths.realized_vol(s))
+    keep = ~np.isnan(v)
+    s, v = s.slice(int(np.argmax(keep))), v[keep]
+    n, train = s.n, max(0, train - int(np.argmax(keep)))
     raw = s.bucket_returns()
     x = raw / v[:, None]
     maps = {}
@@ -183,7 +202,7 @@ def build_diagnostic_case(label: str, note: str, window: int = 120, train: int =
     per = wavelet.periods()
     cs = wavelet.cross_scale(raw[train:], x[train:])
     return dict(
-        label=label, note=note, window=window, group=3,
+        label=label, note=note, banner=banner, window=window, group=3,
         periods=_r(per, 2), period_labels=[wavelet.period_label(p) for p in per],
         maps=maps,
         cross=dict(

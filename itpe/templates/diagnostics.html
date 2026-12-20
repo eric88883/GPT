@@ -192,7 +192,7 @@ function drawAverage(host, cs, kind) {
 
 function render() {
   const cs = DATA.cases[state];
-  $("banner").innerHTML = `<b>Simulated data, not NQ.</b> ${cs.note}`;
+  $("banner").innerHTML = `<b>${cs.banner || "Simulated data, not NQ."}</b> ${cs.note}`;
   const host = $("maps"); host.innerHTML = "";
   const colors = ramp();
   for (const [kind, title, blurb] of KINDS) {

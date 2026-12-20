@@ -100,3 +100,29 @@ def k2(rv: np.ndarray, v: np.ndarray) -> float:
     """Training mean of (realized volatility / forecast V) squared."""
     ok = ~np.isnan(v)
     return float(((rv[ok] / v[ok]) ** 2).mean())
+
+
+@dataclass
+class OvernightVol:
+    """Volatility forecast error explained by the overnight range (spec 16.3, weakness 1).
+
+    log(realized vol / V) = a + b * log(overnight range / V) + noise. A narrow
+    overnight range tends to precede a quiet session, which the trailing
+    forecast V cannot know.
+    """
+
+    a: float
+    b: float
+    sd: float
+
+    def errors(self, sessions, v: np.ndarray) -> list[VolError]:
+        x = np.log((sessions.on_high - sessions.on_low) / v)
+        return [VolError(float(self.a + self.b * xi), self.sd) for xi in x]
+
+
+def fit_overnight_vol(sessions, rv: np.ndarray, v: np.ndarray) -> OvernightVol:
+    ok = ~np.isnan(v) & (sessions.on_high > sessions.on_low)
+    x = np.log((sessions.on_high[ok] - sessions.on_low[ok]) / v[ok])
+    y = np.log(rv[ok] / v[ok])
+    b, a = np.polyfit(x, y, 1)
+    return OvernightVol(float(a), float(b), float((y - (a + b * x)).std(ddof=2)))

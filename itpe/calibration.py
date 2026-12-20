@@ -33,33 +33,41 @@ def collect(
     sessions,
     v: np.ndarray,
     w: np.ndarray,
-    err: paths.VolError,
+    err,
     refresh_minutes=(0, 60, 180, 300, 390),
     window: int | None = None,
     update_vol: bool = True,
 ) -> tuple[np.ndarray, np.ndarray, int]:
-    """Predicted probabilities and outcomes. `window` in minutes; None means to the close."""
+    """Predicted probabilities and outcomes. `window` in minutes; None means to the close.
+
+    `err` is one VolError for every session, or a list with one per session
+    (for example from OvernightVol.errors). Where the sessions carry one-minute
+    highs and lows, touches are read from those and the formula is used without
+    the once-per-minute correction.
+    """
     preds, outs = [], []
     r = sessions.minute_returns()
+    hi_series, lo_series = sessions.extremes()
+    discrete = sessions.high is None
     used = 0
     for d in range(sessions.n):
         if np.isnan(v[d]):
             continue
         used += 1
         p = sessions.logp[d]
+        e = err[d] if isinstance(err, list) else err
         for m in refresh_minutes:
             end = C.MINUTES if window is None else min(C.MINUTES, m + window)
             if end <= m:
                 continue
-            mult = paths.vol_multiplier_posterior(r[d, :m], v[d], w, err) if update_vol else (err.mean, err.sd)
-            hi_so_far, lo_so_far = p[: m + 1].max(), p[: m + 1].min()
+            mult = paths.vol_multiplier_posterior(r[d, :m], v[d], w, e) if update_vol else (e.mean, e.sd)
+            hi_so_far, lo_so_far = hi_series[d, : m + 1].max(), lo_series[d, : m + 1].min()
             for level, up in ((sessions.on_high[d], True), (sessions.on_low[d], False)):
                 touched = hi_so_far >= level if up else lo_so_far <= level
                 if touched:
                     continue
-                preds.append(null.touch_prob_analytic(level - p[m], m, end, v[d], w, mult))
-                future = p[m + 1 : end + 1]
-                outs.append(future.max() >= level if up else future.min() <= level)
+                preds.append(null.touch_prob_analytic(level - p[m], m, end, v[d], w, mult, discrete=discrete))
+                outs.append(hi_series[d, m + 1 : end + 1].max() >= level if up else lo_series[d, m + 1 : end + 1].min() <= level)
     return np.array(preds), np.array(outs, dtype=float), used
 
 

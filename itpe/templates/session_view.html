@@ -311,7 +311,7 @@ function drawMain() {
   let rows = "<table><thead><tr><th>Time</th><th>Expected</th><th>50% low</th><th>50% high</th><th>90% low</th><th>90% high</th></tr></thead><tbody>";
   fut.forEach((t, i) => { rows += `<tr><td>${clockOf(t)}</td><td>${fmt(s.expected[i])}</td><td>${fmt(s.b50[0][i])}</td><td>${fmt(s.b50[1][i])}</td><td>${fmt(s.b90[0][i])}</td><td>${fmt(s.b90[1][i])}</td></tr>`; });
   $("fanTable").innerHTML = rows + "</tbody></table>";
-  $("mainSub").textContent = `Price so far, and the forecast from ${s.clock} to the 14:00 close.`;
+  $("mainSub").textContent = (cs.day ? `Session of ${cs.day}. ` : "") + `Price so far, and the forecast from ${s.clock} to the 14:00 close.`;
 }
 
 function drawTiles() {
@@ -403,9 +403,10 @@ function drawValidation() {
   const lean = v.lean_share > 0
     ? `A directional lean was shown in ${(v.lean_share * 100).toFixed(1)}% of cases and was right ${Math.round(v.lean_hit * 100)}% of the time.`
     : "No directional lean was ever shown.";
-  $("valSub").textContent = `Tested on ${v.scored_sessions.toLocaleString("en-US")} simulated sessions the model had not seen (fitted on ${v.fit_sessions.toLocaleString("en-US")}). `
+  const cs0 = DATA.cases[state.c], kind = cs0.kind || "simulated";
+  $("valSub").textContent = `Tested on ${v.scored_sessions.toLocaleString("en-US")} ${kind} sessions the model had not seen (fitted on ${v.fit_sessions.toLocaleString("en-US")}). `
     + (v.is_baseline ? "The model found no structure and is identical to the random-walk baseline. " : `The model departed from the random walk (weight ${v.shrinkage}). `)
-    + `Directional gate: ${v.tier_b ? "passed" : "not passed"}` + (v.tier_b ? `, positive in ${v.years_positive} of ${v.years} simulated years. ` : ". ") + lean;
+    + `Directional gate: ${v.tier_b ? "passed" : "not passed"}` + (v.tier_b ? `, positive in ${v.years_positive} of ${v.years} ${cs0.block_name || "simulated years"}. ` : ". ") + lean;
 }
 
 // --- Target and stop check ---------------------------------------------------
@@ -505,7 +506,7 @@ function drawCalib() {
 
 function render() {
   const cs = DATA.cases[state.c], s = cs.snaps[state.b];
-  $("banner").innerHTML = `<b>Simulated data, not NQ.</b> ${cs.note}`;
+  $("banner").innerHTML = `<b>${cs.banner || "Simulated data, not NQ."}</b> ${cs.note}`;
   $("clock").textContent = s.clock; $("slider").value = state.b;
   drawTrade(); drawTiles(); drawMain(); drawTargets(); drawShapes(); drawValidation(); drawCalib();
 }

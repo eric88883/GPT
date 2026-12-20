@@ -29,6 +29,19 @@ class Sessions:
     on_high: np.ndarray     # (n,) overnight high
     on_low: np.ndarray      # (n,) overnight low
     true_vol: np.ndarray | None = None  # (n,) simulation truth, never used by models
+    high: np.ndarray | None = None      # (n, MINUTES) one-minute highs, real data only
+    low: np.ndarray | None = None       # (n, MINUTES) one-minute lows, real data only
+
+    def extremes(self) -> tuple[np.ndarray, np.ndarray]:
+        """Running-touch series, shape (n, MINUTES + 1): column 0 is the open.
+
+        With real data these are the one-minute highs and lows, so a touch
+        inside a minute is seen. Simulated sessions have closes only.
+        """
+        if self.high is None:
+            return self.logp, self.logp
+        o = self.logp[:, :1]
+        return np.concatenate([o, self.high], axis=1), np.concatenate([o, self.low], axis=1)
 
     @property
     def n(self) -> int:
@@ -44,7 +57,9 @@ class Sessions:
     def slice(self, start: int, stop: int | None = None) -> "Sessions":
         s = slice(start, stop)
         tv = None if self.true_vol is None else self.true_vol[s]
-        return Sessions(self.logp[s], self.on_high[s], self.on_low[s], tv)
+        hi = None if self.high is None else self.high[s]
+        lo = None if self.low is None else self.low[s]
+        return Sessions(self.logp[s], self.on_high[s], self.on_low[s], tv, hi, lo)
 
 
 def true_profile() -> np.ndarray:
