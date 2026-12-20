@@ -1,0 +1,392 @@
+# Intraday Trajectory Probability Engine: Specification v0.10 (draft)
+
+Status: draft for review. Supersedes v0.9; v0.1 through v0.9 are retained unchanged for reference.
+Nothing in this document is validated against data. Items marked OPEN block the step named beside them.
+
+## 0. What changed
+
+From v0.1 to v0.2: v0.1 modeled ordered touches of externally supplied price levels. v0.2 models the shape of the session path itself and the session's current position on that shape. Levels and temporal markers are reference points drawn on the output and optional model inputs. Nothing depends on them. This is a directional forecast of the remaining session path, and it is scored as one. The original brief excluded directional forecasting; the owner's restated intent requires it.
+
+From v0.2 to v0.3: reprioritized after the prior-art search (Section 13). The in-session updater is now the primary deliverable and is built first, with no pre-open inputs. The forecast at the open is secondary and no longer gates the project. Deliverables are split into three tiers with separate tests (Section 7), and the plan is reordered (Section 10). Sections 1 to 4, 8, 11, and 13.1 to 13.3 are unchanged from v0.2.
+
+From v0.3 to v0.4: added an abstention rule to the updater's output (Section 6) and its scoring (Section 7); added three diagnostics (Section 14): a scaling test, a spectrum check, and a level touch-map difference diagnostic; listed two deferred options (Section 15); updated the plan and open items to match. No tier definitions or pass thresholds changed.
+
+From v0.4 to v0.5: levels return to a defined role. The owner's statement of the architecture: key levels and time provide the targets; the shape contributes to the probability and provides the expected path to the targets. Section 8 is rewritten around that. A target table is added to the updater's outputs (Section 6) and to the Tier A and Tier B tests (Section 7). The target set is the levels the owner confirmed as fixed by the open: overnight high and low, and the 5-day key levels. Diagnostic 14.3 now uses that set, with the Square of 9 grid as an optional ruler. The Sierra indicator export is no longer needed.
+
+From v0.5 to v0.6: added a wavelet diagnostic (Section 14.4) alongside the spectrum check, and added it to plan step 3. Nothing else changed. The forecasting model's core remains the data-derived shape basis of Section 4; wavelets are used for diagnosis and display only.
+
+From v0.6 to v0.7: at the owner's direction, the target table refreshes on a faster clock than the shape model. The shape model still updates every 15 minutes; the target table recomputes every minute (default) from the current price, time remaining, touched status, and an in-session volatility update. Time windows in the table remain 15-minute buckets and longer. Changes are in Sections 1, 6, 7, and 10.
+
+From v0.7 to v0.8: the session is the owner's confirmed definition, 06:30 to 14:00 Pacific (09:30 to 17:00 Eastern): 450 minutes, 30 buckets, where earlier versions assumed 26 buckets ending at the cash close. All clock times in this document and in the tool are Pacific unless marked otherwise. The last 60 minutes (13:00 to 14:00, after the cash close) are treated as their own segment. A build status section (Section 16) records what exists in code and how it performed on simulated data. Section 13 (prior art) is unchanged and keeps Eastern times as published.
+
+From v0.8 to v0.9: the shape model, the 15-minute updater, and Tier A and Tier B scoring are built and tested on simulated data. Section 4 is amended to describe the predictive model as built (it differs from the v0.2 wording in one important way, explained there). Section 16 is rewritten with the new status and results. No thresholds changed.
+
+From v0.9 to v0.10: the band-width fix and the abstention rule are built. Section 6 now states how the abstention rule's standard error is computed, which earlier versions left undefined. Section 16 is updated. No thresholds changed.
+
+## 1. Scope
+
+| Item | Value | Status |
+|---|---|---|
+| Instrument | NQ futures (CME E-mini Nasdaq-100) | stated by owner, unconfirmed against data |
+| Session | 06:30 to 14:00 Pacific (09:30 to 17:00 Eastern), 450 minutes. Called "the session" below; "RTH" in earlier text means this window | confirmed by owner in chat; to be checked against the Sierra data |
+| Post-cash segment | 13:00 to 14:00 Pacific, after the cash equity close | proposed treatment: own volatility profile segment; results reported with and without it |
+| Price history | Sierra Chart intraday data, multiple years | unconfirmed: exact span and granularity |
+| Resolution | Shape model: 15-minute buckets, 30 per session. Target table: refreshed every 1 minute (default), windows of 15 minutes and longer | 15-minute buckets and faster target refresh stated by owner; the 1-minute default is proposed, not confirmed |
+| Normalization | Realized volatility (default) | proposed, owner has not confirmed |
+| Target levels | Overnight high and low; 5-day key levels; all fixed at 06:30 Pacific | stated by owner; exact definitions OPEN (Section 12) |
+| Optional ruler | Square of 9 grid | owner's settings not yet supplied; not on the critical path |
+| Use | Personal research and decision support | stated by owner |
+
+Out of scope: order execution, position sizing, any output distributed to third parties.
+
+## 2. The object
+
+Each session is one path: 31 points (the open plus the end of each of 30 buckets).
+
+- x(b) = (P(b) - P_open) / V, for b = 0..30, with x(0) = 0.
+- V is the session's volatility scale, fixed before 06:30: a forecast of RTH realized volatility from trailing sessions (default: exponentially weighted RTH range or realized volatility over the prior 20 sessions). An option-implied scale can be substituted later and compared on out-of-sample score.
+- Bucket closes are taken from 1-minute bars. Bucket high and low are retained so the path's envelope can be drawn, but the shape model works on bucket closes.
+- Each session uses the front contract actually traded that day. No back-adjusted series is used.
+
+A higher-timeframe path is built the same way: daily closes over a rolling multi-day window (default 20 sessions), normalized by the same volatility scale.
+
+## 3. The sine-wave idea, and why it is not used literally
+
+The owner's framing is that the session can be read as a wave, with the open at some phase of it. The design keeps the intent and replaces the literal sine for one reason: the dominant shapes of a pure random walk are exactly sine functions (a half-wave drift, then a one-bend, then a two-bend, and so on). Fitting a sine to any price path therefore always succeeds and always returns a phase, on noise as readily as on structure. Wave shapes appearing in the history are not evidence of anything.
+
+What would be evidence: the blend of shapes that a session ends up with is predictable, before the session completes, better than a random walk with the same volatility profile allows. Section 7 tests exactly that.
+
+## 4. Shape basis and predictive model
+
+As built in v0.9, this section has two parts with different jobs.
+
+Descriptive shapes. The history of normalized session paths is decomposed into principal components (default 4). Each session is a blend of them. Expected appearance: a session-long drift, a single reversal, a double bend, and so on. These are the "sine components" of the owner's framing, used to describe where a session sits and which shapes remain possible. They carry no forecasting claim: on simulated random walks they come out with 0, 1, 2, and 3 bends exactly as on real-looking data (Section 16).
+
+Predictive model. Forecasts come from a separate model of the session's 30 fifteen-minute returns: a Gaussian whose covariance is the historical sample covariance shrunk toward the random walk's (no correlation between buckets, variances from the 1-minute volatility profile). The shrinkage weight is chosen by cross-validation on the training span, with a preference for the simpler setting when the difference is within one standard error. A drift term is shrunk toward zero the same way.
+
+Why the v0.2 wording was changed: forecasting directly from a truncated set of path shapes would predict a pull back toward typical shapes even on a pure random walk, because dropping the higher components distorts the path's covariance. Modeling the 15-minute returns instead makes the random walk a special case of the model (shrinkage weight zero). The model can then only depart from a flat forecast to the extent held-out data supports it. This is a correction of method, not of intent.
+
+Both parts are fit on the training span only and frozen for each walk-forward fold.
+
+## 5. Prior at the open (secondary, Tier C)
+
+Built after the updater (plan step 5). Until then the updater starts every session from the same unconditional prior: the historical distribution of shape scores.
+
+When built, the model produces at 06:30 a probability distribution over shape scores from information fixed before the open:
+
+- Overnight gap and overnight range, in units of V.
+- Prior session's shape scores and close location within its range.
+- Higher-timeframe phase: shape scores of the trailing multi-day path (Section 2). This is the slower cycle the intraday path sits inside.
+- Scheduled events for the session and their release times (CPI, NFP, FOMC, PCE, GDP, ISM, Treasury auctions, large-cap earnings clusters), from a point-in-time calendar.
+- Options calendar (monthly and quarterly expiration).
+- Volatility level (V relative to its own history).
+- Day of week and month, as weak priors. The fit is run with and without event tags to measure how much apparent seasonality is event clustering.
+
+Default model: regularized linear regression of each score on these inputs, with a residual covariance. Every input is shrunk toward zero effect; an input that does not improve out-of-sample score is dropped. The conditional prior replaces the unconditional one only if it improves the Tier B or Tier C scores out of sample.
+
+## 6. Update every 15 minutes (primary)
+
+At the end of each bucket b, the observed path x(0..b) updates the distribution over shape scores (conditional Gaussian update given the basis, the prior, and the residual noise model), following the dynamic-updating approach in Shang (2017) and follow-on work (Section 13.1). Outputs at each update:
+
+- Expected remaining path x(b+1..30) with 50 percent and 90 percent bands.
+- Probability the session closes above the current price, and above the open.
+- Archetype probabilities (presentation layer).
+- Position: fraction of each live shape already traversed, and share of the session's expected range already used. This is the answer to "where in the wave are we."
+
+Target table, produced at every update for each target level not yet touched (Section 8):
+
+- Probability the level is touched by the end of each remaining bucket, and by the close.
+- Median bucket of arrival, conditional on arrival.
+- For each pair of untouched targets on opposite sides of price: probability that each is touched first, and that neither is touched.
+- Expected path to the target: the mean of the forecast paths that reach the level, with a band. This is the route and timing the session typically takes if it gets there. It is conditional on arrival and is not a claim that arrival is likely; the arrival probability is shown beside it.
+
+These are computed by simulation from the remaining-path distribution, using 1-minute steps so that touches inside a bucket are counted.
+
+Two clocks. The shape model updates at each 15-minute bucket close. The target table refreshes every minute (default; a parameter). At each refresh it recomputes from:
+
+- Current price, and so the current distance to each target.
+- Time remaining in the session and in each window.
+- Touched status: a target touched in the last minute is marked and removed.
+- The in-session volatility update below.
+- The most recent shape-model state (unchanged between bucket closes), where Tier B has admitted it.
+
+Windows are still stated in 15-minute buckets and longer: "by 08:00," "by 10:30," "by the close." The window in progress is reported as "by the end of the current bucket."
+
+In-session volatility update. The session's volatility scale V is fixed before the open, but the session itself reveals whether the day is running hot or quiet. At each refresh, V is multiplied by the ratio of realized to expected volatility so far in the session, shrunk toward 1 (heavily early in the session, less as the day accumulates). Expected volatility so far comes from the intraday volatility profile. This adjustment is kept only if it improves Tier A calibration out of sample.
+
+A faster refresh makes the table current; it does not make it more accurate. Odds that swing minute to minute are the correct response to price moving toward or away from a level. Accuracy is established only by the calibration test in Section 7, run at the refresh frequency.
+
+Abstention rule: the default directional output is "no edge." A directional lean is displayed only when both hold: (a) the forecast probability of closing above the current price differs from one half by more than its own out-of-sample standard error at that bucket, by a multiple k (default k = 2); and (b) that bucket has passed Tier B in walk-forward scoring. Otherwise the display shows bands and position only.
+
+As built in v0.10: the standard error is obtained by refitting the predictive model on 50 resamples of the training sessions (shrinkage held fixed) and taking the spread of the forecast probability across the refits. It measures how much the forecast would move with a different draw of history of the same length. One consequence, found in testing: a larger move in the session raises the forecast's departure from even odds and its standard error together, so the rule is triggered mainly by how reliably the relevant relationship is estimated at that time of day, not by the size of the move. The share of buckets in which a lean is shown is reported, and is expected to be small.
+
+Event handling: on sessions with an in-session release, the noise model widens at the release bucket, and the bands are expected to reset there.
+
+A trap this section must not fall into: the distribution over full-session shapes narrows through the day mechanically, because the part of the session already observed is part of the shape. That narrowing is description, not forecasting. Under a random walk the expected remaining path is flat at the current price no matter what has happened so far. Forecasting skill is therefore measured only on the remaining path (Section 7, Tier B), never on how confidently the full-day shape is identified.
+
+## 7. Evaluation: three tiers
+
+Common rules: walk-forward only; basis, prior, and noise model are fit on past data and scored on later data. Null model: a driftless random walk with the empirical intraday volatility profile, whose forecast of the remaining path is flat at the current price with bands from the volatility profile. Every input and model variant examined is logged, and reported skill is adjusted for the number of comparisons. Results are reported by bucket and by year.
+
+Tier A: calibrated bands and descriptive position. Deliverable regardless of directional skill.
+- Content: remaining-path bands, remaining-range distribution, share of expected range used, descriptive shape position, and the target table computed from the null model's bands (distance and remaining volatility only).
+- Test: realized coverage of the 50 and 90 percent bands within 3 percentage points of nominal at every bucket, out of sample; band sharpness no worse than the null's.
+- Refresh frequency: the target table test below is run on probabilities sampled at the 1-minute refresh as well as at bucket closes, and reported by minutes remaining in the window. Short horizons are where a mis-specified volatility profile or touch tolerance shows up first.
+- Target table test: reliability of touch-by-time probabilities. Among all cases where the table said p, the level was touched close to p of the time (within 5 percentage points across deciles), out of sample, counted by session.
+- Basis for expecting a pass: intraday volatility structure is robust (Section 13.1). This tier makes no directional claim.
+
+Tier B: directional skill of the updater on the remaining path. Primary research question and the project gate.
+- Test: continuous ranked probability score of the remaining-path distribution, and Brier score for "closes above current price," each as skill versus the null, at each bucket from 07:00 onward.
+- Pass: skill with a confidence interval excluding zero at two or more adjacent buckets, holding in a majority of out-of-sample years.
+- Benchmark for scale: the best-documented effect of this kind has an out-of-sample R-squared near 1 percent (Section 13.1). A pass is expected to be small if it occurs.
+- Shape contribution to targets: Brier score of the target table's touch-by-close and touched-first probabilities when computed from the shape model, as skill versus the same probabilities from the null model. This measures what the shape adds to target odds beyond distance and time. If it adds nothing, the target table stays on the null model and is labeled as such.
+- Abstention scoring: the same metrics are also reported on the subset of buckets where the abstention rule (Section 6) would show a lean, with the subset size. k is fixed on training data in each fold, never tuned on the scored span.
+- If Tier B fails: the tool ships as Tier A only, labeled as a calibrated range and position display with no directional content, and the owner decides whether further directional work is worth pursuing.
+
+Tier C: forecast at the open. Secondary, not gating.
+- Test: same metrics as Tier B at bucket 0, with the conditional prior from Section 5 versus the unconditional prior and versus the null.
+- Expectation: more likely to fail than pass (Section 13.4). A fail removes the conditional prior and changes nothing else.
+
+## 8. Levels: targets and ruler
+
+Division of roles, as stated by the owner: key levels and time provide the targets; the shape contributes to the probability and provides the expected path to the targets.
+
+How the design implements that, and its limit: target odds always have a baseline from distance and remaining volatility (Tier A). The shape adds to those odds only to the extent Tier B shows it does. If Tier B fails, targets, timing, and conditional paths are still produced, on the baseline alone, and are labeled that way.
+
+Target levels. A target must be fixed by 06:30 and unchanged through the session.
+
+- Overnight high and overnight low: the extremes of the session from the prior session close (14:00) to 06:30; in practice from the 15:00 reopen. Computed from price data. The RTH open lies inside the overnight range, so one target sits above the open and one below (or at it), which makes the touched-first comparison natural.
+- 5-day key levels: exact definitions OPEN (which levels, and whether the 5 days are RTH only).
+- Levels that form or move after the open (developing value area, intraday key levels from the Sierra indicator) are excluded as targets. The opening range may be added as a target once it completes, effective from the bucket after completion.
+- A level already touched in the current session is marked touched with its time and dropped from the table.
+
+Ruler (optional). The Square of 9 grid may be drawn on the shape view as a fixed coordinate grid. It is not a target set. It is usable only with an anchor fixed before the open and held for the session; a grid recalculated bar by bar is always near price and cannot be tested. Whether its lines carry information is tested in diagnostic 14.3 against the same grid shifted by a random offset.
+
+Scheduled event times are drawn on the time axis.
+
+## 9. Expected results and known limits (unconfirmed until tested)
+
+- Tier A is expected to pass. Tier B is uncertain and, if it passes, small. Tier C is more likely to fail than pass. These expectations rest on the prior art in Section 13, not on any test of the owner's data.
+- The shape display will look increasingly decisive through the session whether or not there is any skill (Section 6). The dashboard must show Tier B skill by bucket next to it so the two are not confused.
+- Roughly 252 sessions per year. Event-specific behavior (for example FOMC days, about 8 per year) stays poorly estimated for years.
+- Structural change (growth of zero-days-to-expiry options, margin and tick changes) limits how far back history remains comparable. Skill is reported by year to expose decay.
+- The volatility pattern across the session is robust and will be captured well. That is band width, not direction, and should not be mistaken for directional skill.
+
+## 10. Plan
+
+1. Spec (this document): owner review.
+2. Data layer: ingest Sierra intraday data, build session paths and the volatility scale. Blocked on a data sample and the RTH close definition.
+3. Diagnostics 14.1 (scaling), 14.2 (spectrum), and 14.4 (wavelet) first: they are cheap and give an early read on whether Tier B has anything to find. Then the shape basis, null model, and the 15-minute updater with the unconditional prior. Score Tier A.
+4. Score Tier B by bucket and year. Project gate: owner decides on continuing directional work.
+5. Pre-open prior (Section 5), including the point-in-time event calendar and higher-timeframe phase. Score Tier C; keep the conditional prior only if it helps.
+6. Event handling refinements for in-session releases. Diagnostic 14.3 (touch-map difference), if a clean level history is available.
+7. Visualization: path with bands, live shapes and position, Tier B skill by bucket, reference points, calibration dashboard.
+8. Live operation: read-only feed from Sierra of 1-minute bars, driving the target table each minute and the shape model at each bucket close.
+
+The event calendar moves from step 2 to step 5: it is not needed until the pre-open prior is built.
+
+## 11. Architecture
+
+Python is the source of truth. Planned modules: ingest, path builder, calendar store, basis, prior, updater, null model, scorer, visualization. Any spreadsheet is an export.
+
+## 12. Open items
+
+1. Resolved in v0.8: session is 06:30 to 14:00 Pacific.
+2. Data sample from Sierra: a few weeks of 1-minute NQ bars to confirm format, then the full history (blocks step 2).
+3. Normalization: realized volatility is the default; owner to confirm or name an implied measure.
+4. History span actually available, and whether it is tick or 1-minute.
+5. 5-day key levels: exact definitions (blocks the target table, not the updater).
+6. Price history must include the overnight session, to compute overnight high and low (blocks the target table).
+7. Square of 9 settings: anchor, angle steps, scaling, touch tolerance (optional; blocks only the ruler and its variant of 14.3).
+
+## 13. Prior art (search run 2026-12-20)
+
+Method: web search of abstracts, repository listings, and vendor pages. Full texts were not read. Each entry states how far it was verified. Entries marked "not verified this session" come from general knowledge and should be checked before being relied on.
+
+### 13.1 Academic work closest to this design
+
+| Work | What it does | Reported result | Verification |
+|---|---|---|---|
+| Kokoszka and Reimherr, "Predictability of shapes of intraday price curves," Econometrics Journal 16(3), 2013, pp. 285-308 | Functional data framework for testing whether intraday price curve shapes are predictable | A small study of large US corporations found the shapes were not predictable | Abstract (Penn State repository) |
+| Shang, "Forecasting intraday S&P 500 index returns: a functional time series approach," Journal of Forecasting 36(7), 2017, pp. 741-755 | Treats each day's intraday curve as one function; forecasts next-day curve; dynamic updating revises point and interval forecasts as the day's data arrive; 5-minute S&P 500 data | Accuracy figures not seen | Abstract and listing only; full text restricted |
+| Kokoszka and Zhang, Statistical Modelling 12(4), 2012 | Functional regression on cumulative intraday return curves | Complex functional models did not beat a simple model | Search summary of abstract |
+| Shang and Ji, arXiv 2305.16531 (2023) | Sieve bootstrap interval forecasts with dynamic updating, 5-minute cumulative intraday returns, S&P/ASX All Ordinaries | Not seen | Listing only |
+| Gao, Han, Li and Zhou, "Market intraday momentum," Journal of Financial Economics 129(2), 2018, pp. 394-414 | First half-hour return (from prior close) predicts last half-hour return; S&P 500 ETF, 1993-2013 | Predictive R-squared 1.6 percent; out-of-sample R-squared 1.2 percent; stronger on high volatility and volume days | Abstract and listings |
+| Rosa (US equities; citation details not captured) | Overnight return predicting last half-hour | Predictability disappears in the out-of-sample period | Search summary only |
+| Mesfin, "A Validated Volatility-Volume-Gap Classifier for Regime Identification in MNQ Intraday Data," arXiv 2605.11423 (2026) | Classifies Micro Nasdaq-100 futures days from overnight gap, first 30-minute return, and relative volume; 947 days of 5-minute data, 2021-2025; expanding-window thresholds | Finds a small set of days with morning continuation then late reversal; best trading configuration failed year-stability criteria; author frames it as descriptive, not predictive; about 40 positive days in four years | Abstract and secondary summaries; specific figures from secondary summaries |
+| Andersen and Bollerslev (1997), intraday volatility periodicity | U-shaped intraday volatility pattern | Robust | Not verified this session |
+
+Unread leads surfaced by the search: arXiv 2610.16311 ("Measuring intraday return-shape geometry with modified Brownian motion"); arXiv 1508.04900 (intraday market states by temporal clustering, with an online detection scheme).
+
+### 13.2 Practitioner tools with overlapping intent
+
+| Tool or approach | Overlap | Gap versus this design | Verification |
+|---|---|---|---|
+| Ehlers sine wave and Hilbert transform cycle indicators (many TradingView implementations) | Reports a cycle phase in real time | No out-of-sample evidence found; vendor pages note results depend on parameter tuning | Search found only platform script pages |
+| Hurst cycle analysis, Sentient Trader | Cycle phase across nested timeframes | Evidence not searched | Not verified this session |
+| Market Profile day types (Dalton) | Named session shapes | Discretionary; no calibrated probabilities during the session | Not verified this session |
+| Edgeful | 150-plus statistical reports for futures including NQ: gap fills, opening-range breakouts, by session and weekday | Raw historical frequencies over short lookbacks (examples cite 6 months); no path forecast, no null comparison | Vendor site and blog |
+| Seasonality charting (Seasonax, platform average-day overlays) | Mean historical path | No conditioning on today's path, no updating | Not verified this session |
+
+### 13.3 What was not found
+
+- A product or paper that gives a probability over session shapes at the open for NQ, updates it through the session, and reports calibration against a random-walk null. Absence in a brief search is not proof of absence. Proprietary desk tools would not be visible.
+- A replication of the first/last half-hour effect specifically on NQ futures.
+
+### 13.4 Implications for this spec
+
+1. The method in Sections 4 to 6 is established (Shang 2017 and follow-on work). Step 3 should implement the published approach, not a new one.
+2. The most directly relevant academic test (Kokoszka and Reimherr 2013) found shapes not predictable in its sample. The closest NQ-family study (Mesfin 2026) found describable structure that did not survive as a stable signal. The gate in Section 7 is therefore more likely to fail than pass at 09:30. Section 9's expectation stands and is, if anything, optimistic.
+3. The best-documented directional effect has an out-of-sample R-squared near 1 percent, with at least one study reporting it vanishing out of sample. First half-hour return and overnight gap should be inputs, with that size of effect as the benchmark for what "skill" looks like.
+4. The 15-minute updater is the part with published method support and the weakest dependence on open-time predictability. v0.3 makes it the primary deliverable, with the open forecast secondary.
+5. Qualification added in v0.3: the updater's directional content faces the same random-walk null as the open forecast. Identifying the full-day shape more confidently as the day goes on is not skill (Section 6). Only the calibrated bands and position display (Tier A) are expected to hold regardless.
+
+## 14. Diagnostics
+
+These are not deliverables. Each answers one question cheaply and is reported with its null comparison. None changes a tier's pass threshold.
+
+### 14.1 Scaling test (plan step 3)
+
+Question: do NQ moves persist or reverse more than a random walk's would?
+
+- Variance ratios of normalized returns at 15, 30, 60, and 120 minutes, within RTH sessions only, overall and by time of day. A ratio above 1 indicates persistence, below 1 reversal.
+- Hurst exponent estimate as a cross-check, with the caveat that small-sample Hurst estimates are biased upward.
+- Null: sign-randomized surrogates (each return's sign flipped at random), which keep every move's size and the volatility pattern and destroy directional dependence. 1,000 surrogates; report where the observed statistic falls.
+
+### 14.2 Spectrum check (plan step 3)
+
+Question: is there harmonic structure in direction, or only in the size of moves? This tests the owner's "fundamental and overtones" framing directly.
+
+- Series A (direction): 15-minute returns, normalized by V. Series B (magnitude): their absolute values.
+- Spectra are computed two ways: within session (30 points, periods from 30 minutes to one session), and across sessions with RTH sessions concatenated and overnight gaps excluded (periods of one session and its harmonics, plus multi-day periods up to 20 sessions).
+- Null for Series A: the sign-randomized surrogates from 14.1, giving a 99 percent band at each frequency. A peak counts only if it exceeds the band after correction for the number of frequencies examined.
+- Persistence test: a spectral peak is not enough. For each shape component (Section 4), measure whether its score on one day predicts its score on the next, and whether the first half of a session's score predicts the second half's. A note has overtones that persist; noise does not.
+
+How results will be read:
+
+| Series A (direction) | Series B (magnitude) | Reading |
+|---|---|---|
+| Flat, inside the surrogate band | Sharp peaks at one session and its harmonics | Expected result. Harmonic structure exists in volatility only. Supports Tier A; no support for Tier B from this check. |
+| Peaks outside the band, persistence test passes | Any | Directional harmonic structure exists. The peaks' frequencies become candidate inputs for Tier B, confirmed on held-out years before use. |
+| Peaks outside the band, persistence test fails | Any | Structure in the average only. Not usable for forecasting a single session. |
+
+Expectation (unconfirmed until run): the first row. The standard model of intraday volatility seasonality (Andersen and Bollerslev) is a sum of sine and cosine terms; that attribution is from general knowledge and was not verified in the Section 13 search.
+
+### 14.4 Wavelet diagnostic (plan step 3)
+
+Question: at which time scales, and at which times, is there structure beyond a random walk? The spectrum check (14.2) reports which rhythms exist on average over the whole history. This reports when each was active, and is the mathematical form of the owner's zoom-in, zoom-out view.
+
+Inputs: the same two series as 14.2. Series A (direction): 15-minute returns normalized by V. Series B (magnitude): their absolute values. Transforms are applied to returns, not to price levels.
+
+Part 1: wavelet variance by scale.
+- Maximal-overlap discrete wavelet transform (no power-of-two length requirement), Haar filter as default with a longer filter as a robustness check.
+- Within-session scales: 15, 30, 60, and 120 minutes. Across-session scales (RTH sessions concatenated): 1, 2, 4, 8, and 16 sessions.
+- For Series A, a random walk gives equal variance per scale. Departures indicate persistence or reversal at that scale. This cross-checks the variance ratios in 14.1.
+- Reported with the band from the sign-randomized surrogates of 14.1.
+
+Part 2: time-by-scale map.
+- Continuous wavelet transform (Morlet) of each series, time across and scale up the side, from 30 minutes to 20 sessions.
+- Only features that exceed the 99th percentile of the surrogate distribution are displayed, with false-discovery control across the map. Everything else is blanked. The unfiltered map is not shown, because a random walk's map is full of apparent structure.
+- Masked regions: the edge zones at the start and end of the data, and coefficients whose support spans an overnight break (for within-session scales).
+- Event overlay: scheduled release times are marked, so structure that appears only around events can be separated from structure that is always present.
+
+Part 3: cross-scale link.
+- Magnitude: does slow-scale activity (1 to 16 sessions) predict fast-scale activity (15 to 120 minutes) on later days? Expected yes; this is volatility clustering across scales and feeds the Tier A bands.
+- Direction: does the sign of the slow-scale component predict the sign of fast-scale moves on later days? This is the direct test of "overtones emitted from the fundamental" for direction. Scored out of sample against the surrogates.
+
+How results will be read:
+
+| Finding | Reading |
+|---|---|
+| Series A flat by scale, map blank after filtering; Series B strong at one session and linked across scales | Expected result. Multi-scale structure exists in volatility only. Improves Tier A; no support for Tier B. |
+| Series A departs from flat at specific scales, confirmed on held-out years | Persistence or reversal at those scales. Those scales become candidate inputs for Tier B. |
+| Series A features appear only around scheduled events | Structure is event-driven. Supports event handling (plan step 6) and the event tags in Section 5, not a standing rhythm. |
+| Direction cross-scale link passes out of sample | The higher-timeframe phase input of Section 5 is supported and moves earlier in the plan. |
+
+Expectation (unconfirmed until run): the first row.
+
+### 14.3 Level touch-map difference (plan step 6, optional)
+
+Question: do the target levels (Section 8) attract or repel price beyond what distance alone explains? This decides whether level identity is admitted as a model input, beyond its role as a target.
+
+- Grid: 15-minute bucket by level. One mark per level per bucket per session if the bucket's range touched the level.
+- Two views: rows by level identity (when in the day each named level is touched), and rows by normalized distance from the open (expected to show a widening cone under the null).
+- Only the difference is shown: observed touch frequency minus the frequency for placebo levels at the same normalized distance. The raw map is not displayed, because a random walk produces a funnel shape in it.
+- Coarse-grained views (pooling buckets and sessions) are compared against the scaling expected of a random walk; departures are the finding.
+- Inference counts sessions, not marks, because marks in consecutive buckets are linked. Significance by permutation of level placement, 1,000 draws.
+- Extension: record the return over the following one and four buckets after each first touch, against the same placebo comparison, to connect the map to direction.
+- Level history: overnight high and low and 5-day levels are computed from price data, so no indicator export is needed. The price history must include the overnight session.
+- Square of 9 variant (only if the owner supplies anchor, angle steps, scaling, and touch tolerance): same difference map, with the placebo being the same grid shifted by a random offset.
+
+## 15. Deferred options
+
+Considered only after Tier B is scored, and only if price alone falls short.
+
+1. Pooling ES with NQ. Roughly doubles the sample for structure the two share. Requires ES history and, for 14.3, the indicator's levels on ES. The owner originally scoped NQ only.
+2. Non-price inputs: volume, market breadth, options positioning. Evidence for any single input is mixed and was not reviewed in Section 13. Each would be admitted only on out-of-sample improvement, and each adds a data dependency.
+
+On data granularity: finer bars improve volatility estimates but do not improve directional estimates, whose precision depends on the number of sessions. Tick data is therefore not a route to Tier B.
+
+## 16. Build status (2026-12-20)
+
+Built in Python in this repository and tested on simulated sessions only. No real market data has been used. Nothing below is evidence about NQ.
+
+| Component | Spec section | Module | State |
+|---|---|---|---|
+| Session definition, Pacific clock | 1 | `itpe/config.py` | built |
+| Simulated sessions (random walk with volatility pattern; optional injected momentum) | test fixture | `itpe/sim.py` | built |
+| Volatility scale, intraday profile, normalized paths | 2 | `itpe/paths.py` | built |
+| In-session volatility update | 6 | `itpe/paths.py` | built |
+| Random-walk baseline; touch probabilities by formula and by simulation | 7 | `itpe/null.py` | built |
+| Target table: touch by window, arrival time, first touched, path if reached | 6 | `itpe/null.py` | built, on the baseline only |
+| Tier A calibration test for the target table | 7 | `itpe/calibration.py` | built |
+| Descriptive shapes and predictive model | 4 | `itpe/shape.py` | built |
+| 15-minute updater: expected path, 50 and 90 percent bands, close-above odds, range used, shape scores | 6 | `itpe/shape.py` | built; runs at bucket closes only |
+| Tier A band coverage and Tier B skill, by update time and by year | 7 | `itpe/scoring.py` | built |
+| Scaling test | 14.1 | `itpe/diagnostics.py` | built |
+| Spectrum check and persistence test | 14.2 | `itpe/diagnostics.py` | built |
+| Wavelet variance by scale | 14.4 part 1 | `itpe/diagnostics.py` | built |
+| Target table driven by the shape model; shape conditioning between bucket closes | 6 | | not built |
+| Abstention rule and its scoring | 6, 7 | `itpe/abstain.py` | built |
+| Band-width fix (weakness 2 in v0.9) | 4, 6 | `itpe/shape.py` | built |
+| Named archetypes (trend day, reversal day) as a presentation layer | 4 | | not built; shape scores are reported instead |
+| Pre-open prior, event calendar, higher-timeframe phase, Tier C | 5 | | not built |
+| Wavelet time-by-scale map and cross-scale link | 14.4 parts 2, 3 | | not built |
+| Sierra data reader, overnight and 5-day levels from real data | 2, 8 | | not built; waits on a data sample |
+| Touch-map difference, Square of 9 ruler | 14.3, 8 | | not built |
+| Live one-minute feed, visualization | 10 | | not built |
+
+Automated tests: 19, all passing (`python -m pytest`). Full report: `python scripts/run_sim_validation.py`.
+
+### 16.1 Baseline, target table, and diagnostics (2,500 simulated sessions; 500 to fit, 2,000 scored)
+
+- Diagnostics on a pure random walk reported no directional structure (family-wise p of 0.98 for variance ratios, 0.97 for wavelet variance, 0.10 for the direction spectrum) and found the daily rhythm in magnitude (p of 0.002).
+- With momentum of 0.08 injected into 15-minute returns, the variance ratio and wavelet tests detected it (p of 0.002). The direction spectrum was weaker (p of 0.058).
+- Target table calibration, overnight high and low, touch by close: largest gap between stated and realized frequency 4.9 points across deciles, against the 5-point threshold. Touch within 60 minutes: 4.6 points.
+- The in-session volatility update improved the Brier score (0.1414 with, 0.1469 without).
+- Formula and simulation engines agreed within 0.7 points on four test cases.
+
+### 16.2 Shape model, updater, and abstention (3,000 simulated sessions per case; 1,000 to fit, 2,000 scored, treated as 8 years of 250)
+
+| Case | Shrinkage weight chosen | 50% band coverage, range over 30 update times | 90% band coverage | Tier B | Path skill at 07:00 / 13:30 | Abstention: lean shown |
+|---|---|---|---|---|---|---|
+| Random walk | 0 (model equals the baseline) | 0.490 to 0.520 | 0.892 to 0.908 | no pass, correctly; skill exactly zero | 0 / 0 | never (0 of 60,000 cases) |
+| Momentum 0.08 | 0.2 | 0.485 to 0.516 | 0.887 to 0.912 | pass; significant at 3 of 30 update times; positive in 7 of 8 years | +0.15% / +0.19% | never (0 of 60,000) |
+| Momentum 0.25 | 0.75 | 0.470 to 0.507 | 0.881 to 0.899 | pass; significant at 30 of 30; positive in 8 of 8 years | +2.2% / +4.6% | 15.3% of cases; right 57.2% of the time (95% interval 55.3 to 59.1); Brier 0.2429 against 0.2500 for even odds |
+
+What this establishes: the pipeline does not invent skill on a random walk, it finds skill when structure is planted, and the abstention rule stays silent unless the evidence is strong. What it does not establish: anything about NQ.
+
+- On the random walk the descriptive shapes still came out with 0, 1, 2, and 3 bends, with the first explaining 80 percent of path variance. This is the Section 3 warning shown in practice.
+- A planted effect of 0.08 (roughly the size of the best-documented real effect) produced path skill of 0.1 to 0.2 percent, significant at only 3 update times with 2,000 scored sessions, no significant skill on direction alone, and no lean ever shown. A real effect of that size would leave the tool as Tier A in practice: it would pass the Tier B gate on paper and still never display a direction.
+- With the large planted effect, the rule showed a lean about one time in seven and was right 57 percent of the time. That is the realistic shape of a good outcome: an infrequent, modest tilt.
+
+Band-width fix. In v0.9 the shape model's bands were too narrow when structure existed (50 percent band coverage down to 0.459 with momentum of 0.25). Cause: both the forecast's centre and its spread came from the shrunk covariance, and shrinking removes variance the data really has at longer horizons. Fix: the centre still comes from the shrunk covariance; the spread is now the spread that forecast leaves in the unshrunk history. Result: worst-case 50 percent coverage moved from 0.459 to 0.470, and 90 percent coverage from 0.869 to 0.881. The 0.470 figure is a 3.0 point gap, at the Tier A threshold and not inside it. The random-walk case is unchanged by construction.
+
+### 16.3 Known weaknesses found so far
+
+1. Target table calibration passes narrowly and the gap is one-sided: high stated probabilities are a few points too high (0.85 stated, 0.80 realized in the worst decile). Two causes identified: the once-per-minute touch correction understates when volatility is high, and the volatility forecast ignores the overnight range. Fix deferred to the real-data phase (1-minute highs and lows; overnight range in the volatility forecast).
+2. Shape model bands when structure exists: improved in v0.10 but still marginal. With momentum of 0.25 the 50 percent band covers 0.470 at its worst update time, a 3.0 point gap that sits on the Tier A threshold. The remaining gap is not yet explained; candidates are the in-sample estimate of spread and the volatility multiplier under momentum. With momentum of 0.08 and on the random walk, coverage is within 2 points.
+3. The half-to-half persistence test has low power against short-lived momentum: on one 900-session sample with momentum of 0.25 it returned p of 0.54. The scaling test is the reliable detector for that kind of structure. The persistence test remains useful for the question it was built for (do shapes carry from one day to the next, or across the whole session).
+4. The abstention rule depends on estimation certainty more than on move size (Section 6). In the 0.08 case this meant no lean was ever shown even though Tier B passed. The multiple of 2 is a choice; lowering it would show more leans with a lower hit rate. It has not been tuned.
+5. Simulated touches use 1-minute closes; real data will use 1-minute highs and lows.
+6. The simulated process is Gaussian within a session. Real returns have fatter tails and jumps at releases, which will widen calibration gaps until the baseline accounts for them.

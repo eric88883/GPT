@@ -15,7 +15,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from itpe import calibration, config as C, diagnostics as D, null, paths, scoring, shape, sim  # noqa: E402
+from itpe import abstain, calibration, config as C, diagnostics as D, null, paths, scoring, shape, sim  # noqa: E402
 
 TRAIN = 500
 N = 2500
@@ -128,6 +128,14 @@ def shape_case(label, seed, momentum, train=1000, n=3000):
               f"[{100 * tb.brier.lo[b]:+.2f}, {100 * tb.brier.hi[b]:+.2f}]")
     print(f"  Persistence: first half to second half correlation {pers.half_to_half:+.3f} (p {pers.half_to_half_p:.3f}); "
           f"day to day by shape {np.round(pers.day_to_day, 3).tolist()} (smallest p {pers.day_to_day_p.min():.3f})")
+    ens = shape.bootstrap_models(u[:train], paths.k2(rv[:train], v[:train]), model)
+    ab = abstain.evaluate(s.slice(train), v[train:], w, err, model, ens, tb.passing_buckets)
+    if ab.n_shown:
+        print(f"  Abstention: a lean shown in {ab.n_shown} of {ab.n_cases} cases ({ab.share_shown:.1%}); "
+              f"right {ab.hit_rate:.1%} of the time [{ab.hit_rate_lo:.1%}, {ab.hit_rate_hi:.1%}]; "
+              f"Brier {ab.brier_shown:.4f} against {ab.brier_even:.4f} for even odds")
+    else:
+        print(f"  Abstention: no lean shown in any of {ab.n_cases} cases")
     return s, v, w, err, model
 
 

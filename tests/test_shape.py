@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from itpe import config as C, diagnostics as D, paths, scoring, shape, sim
+from itpe import abstain, config as C, diagnostics as D, paths, scoring, shape, sim
 
 TRAIN, N = 900, 1800
 
@@ -17,7 +17,8 @@ def build(seed, momentum):
     u = shape.standardized_returns(s, v, w)
     model = shape.fit(u[:TRAIN], paths.k2(rv[:TRAIN], v[:TRAIN]))
     sc = scoring.evaluate(s.slice(TRAIN), v[TRAIN:], w, err, model)
-    return dict(s=s, v=v, w=w, err=err, u=u, model=model, scores=sc)
+    ens = shape.bootstrap_models(u[:TRAIN], paths.k2(rv[:TRAIN], v[:TRAIN]), model)
+    return dict(s=s, v=v, w=w, err=err, u=u, model=model, scores=sc, ens=ens)
 
 
 @pytest.fixture(scope="module")
@@ -88,3 +89,54 @@ def test_update_leans_with_momentum(mom):
     mult = paths.vol_multiplier_posterior(s.minute_returns()[d, :180], v[d], w, err)
     up = shape.update(model, s.logp[d, :181], v[d], w, mult, n_sims=20000)
     assert up.expected_path[0] > 0 and up.p_close_above_now > 0.5
+
+
+def test_bands_stay_calibrated_when_structure_exists(mom):
+    # Band-width fix: before it, 50% coverage fell to about 0.45 in this case.
+    c50, c90 = mom["scores"].cover50.mean(axis=0), mom["scores"].cover90.mean(axis=0)
+    assert np.all(np.abs(c50 - 0.50) < 0.04)
+    assert np.all(np.abs(c90 - 0.90) < 0.03)
+
+
+def test_formula_probability_matches_simulation(mom):
+    s, v, w, err, model = (mom[k] for k in ("s", "v", "w", "err", "model"))
+    for d, minute in ((1000, 0), (1200, 180), (1500, 390)):
+        mult = paths.vol_multiplier_posterior(s.minute_returns()[d, :minute], v[d], w, err)
+        up = shape.update(model, s.logp[d, : minute + 1], v[d], w, mult, n_sims=40000, seed=d)
+        obs = np.diff(s.logp[d, : minute + 1 : C.BUCKET_MINUTES])
+        assert abs(up.p_close_above_now - shape.p_close_above_now(model, obs, v[d], w, mult)[0]) < 0.01
+
+
+def test_abstention_never_leans_on_a_random_walk(rw):
+    s, v, w, err, model, ens = (rw[k] for k in ("s", "v", "w", "err", "model", "ens"))
+    tb = scoring.tier_b(rw["scores"])
+    rep = abstain.evaluate(s.slice(TRAIN), v[TRAIN:], w, err, model, ens, tb.passing_buckets)
+    assert rep.n_shown == 0 and rep.share_shown == 0
+    obs = np.diff(s.logp[1200, :181:15])
+    assert abstain.lean(model, ens, obs, v[1200], w, (err.mean, err.sd), tb.passing_buckets).decision == abstain.NO_EDGE
+
+
+def test_abstention_leans_selectively_and_correctly_with_momentum(mom):
+    s, v, w, err, model, ens = (mom[k] for k in ("s", "v", "w", "err", "model", "ens"))
+    tb = scoring.tier_b(mom["scores"])
+    rep = abstain.evaluate(s.slice(TRAIN), v[TRAIN:], w, err, model, ens, tb.passing_buckets)
+    assert 0.01 < rep.share_shown < 0.5          # most of the time it says nothing
+    assert rep.hit_rate_lo > 0.5                 # when it speaks, it is right more often than not
+    assert rep.brier_shown < rep.brier_even
+    # Find a case where a lean is shown, then confirm it is refused once that
+    # update time is no longer on the Tier B list.
+    b = int(np.argmax(rep.shown_by_bucket))
+    r = s.minute_returns()
+    found = None
+    for d in range(TRAIN, s.n):
+        mult = paths.vol_multiplier_posterior(r[d, : b * 15], v[d], w, err)
+        obs = np.diff(s.logp[d, : b * 15 + 1 : 15])
+        got = abstain.lean(model, ens, obs, v[d], w, mult, passing_buckets=[b])
+        if got.decision != abstain.NO_EDGE:
+            found = (obs, v[d], mult, got)
+            break
+    assert found is not None
+    obs, vd, mult, got = found
+    assert (got.decision == abstain.UP) == (got.p > 0.5)
+    assert abs(got.p - 0.5) > 2 * got.se
+    assert abstain.lean(model, ens, obs, vd, w, mult, passing_buckets=[]).decision == abstain.NO_EDGE

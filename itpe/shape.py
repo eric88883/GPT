@@ -22,6 +22,7 @@ and simulates the rest of the session.
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.stats import norm
 
 from . import config as C
 
@@ -59,18 +60,31 @@ class ShapeModel:
     basis: np.ndarray       # (K, BUCKETS) descriptive path components
     basis_share: np.ndarray # (K,) share of path variance each explains
     cv_table: dict          # (lam, kappa) -> cross-validated log score
+    sample_cov: np.ndarray | None = None  # unshrunk sample covariance, for band widths
 
     @property
     def is_null(self) -> bool:
         return self.lam == 0.0 and self.kappa == 0.0
 
     def conditional(self, b: int):
-        """Regression of remaining buckets on the first `b`, and the remaining Cholesky factor."""
+        """Regression of remaining buckets on the first `b`, and the remaining Cholesky factor.
+
+        The regression (which sets the forecast's centre) uses the shrunk
+        covariance, so the centre moves off flat only cautiously. The spread
+        around it is the spread that cautious forecast actually leaves in the
+        unshrunk history. Taking the spread from the shrunk covariance as well
+        made the bands too narrow whenever real structure was present, because
+        shrinking removes variance that the data really has at longer horizons.
+        For the random-walk setting nothing is rescaled and the model is the
+        baseline exactly.
+        """
         r = self.corr
-        if b == 0:
-            return np.zeros((C.BUCKETS, 0)), np.linalg.cholesky(r)
-        a = r[b:, :b] @ np.linalg.inv(r[:b, :b])
-        cond = r[b:, b:] - a @ r[:b, b:]
+        a = r[b:, :b] @ np.linalg.inv(r[:b, :b]) if b else np.zeros((C.BUCKETS, 0))
+        if self.is_null or self.sample_cov is None:
+            cond = r[b:, b:] - a @ r[:b, b:]
+        else:
+            c = self.sample_cov
+            cond = c[b:, b:] - a @ c[:b, b:] - c[b:, :b] @ a.T + a @ c[:b, :b] @ a.T
         return a, np.linalg.cholesky(cond)
 
 
@@ -121,7 +135,47 @@ def fit(u: np.ndarray, k2: float, n_components: int = 4, folds: int = 5) -> Shap
     share = s**2 / (s**2).sum()
     basis = vt[:n_components]
     basis = basis * np.sign(basis[:, -1])[:, None]  # orient: positive at the close
-    return ShapeModel(lam, kappa, mean, corr, basis, share[:n_components], mean_score)
+    return ShapeModel(lam, kappa, mean, corr, basis, share[:n_components], mean_score, _cov(u, k2))
+
+
+def bootstrap_models(u: np.ndarray, k2: float, model: ShapeModel, n: int = 50, seed: int = 0) -> list[ShapeModel]:
+    """Refits of the predictive model on resampled training sessions, shrinkage held fixed.
+
+    The spread of a forecast across these refits is its standard error from
+    having a finite history.
+    """
+    u = u[~np.isnan(u).any(axis=1)]
+    rng = np.random.default_rng(seed)
+    eye = np.eye(u.shape[1])
+    out = []
+    for _ in range(n):
+        ub = u[rng.integers(0, len(u), len(u))]
+        cov = _cov(ub, k2)
+        out.append(ShapeModel(model.lam, model.kappa, model.kappa * ub.mean(axis=0),
+                              (1 - model.lam) * eye + model.lam * cov,
+                              model.basis, model.basis_share, {}, cov))
+    return out
+
+
+_GH_X, _GH_W = np.polynomial.hermite_e.hermegauss(21)
+_GH_W = _GH_W / _GH_W.sum()
+
+
+def p_close_above_now(model: ShapeModel, observed: np.ndarray, v, w: np.ndarray, mult) -> np.ndarray:
+    """P(session closes above the current price), by formula. `observed` is (n, b) or (b,)."""
+    observed = np.atleast_2d(observed)
+    n, b = observed.shape
+    wb = np.sqrt(bucket_weights(w))
+    v = np.broadcast_to(np.asarray(v, float), (n,))
+    mu = np.broadcast_to(np.asarray(mult[0], float), (n,))
+    sd = np.broadcast_to(np.asarray(mult[1], float), (n,))
+    a, chol = model.conditional(b)
+    q = wb[b:]
+    carry = (observed / (v[:, None] * wb[None, :b])) @ (a.T @ q) if b else np.zeros(n)
+    drift = float(q @ (model.mean[b:] - (a @ model.mean[:b] if b else 0.0)))
+    sigma = float(np.linalg.norm(chol.T @ q))
+    k = np.exp(mu[:, None] + sd[:, None] * _GH_X[None, :])
+    return (norm.cdf((carry[:, None] / k + drift) / sigma) * _GH_W).sum(axis=1)
 
 
 @dataclass
