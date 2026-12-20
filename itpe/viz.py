@@ -117,10 +117,13 @@ def build_case(label: str, note: str, seed: int, momentum: float, train: int = 1
             targets=rows,
             first=None if first is None else {k: round(val, 3) for k, val in first.items()},
             lean=dict(decision=ln.decision, p=round(ln.p, 3), se=round(ln.se, 3), reason=ln.reason),
+            mult=[round(float(mult[0]), 4), round(float(mult[1]), 4)],  # for the in-page trade check
         ))
     return dict(
         label=label, note=note,
         path=_r(np.exp(logp), 1), snaps=snaps,
+        # Inputs for the in-page target-and-stop check, which runs the baseline in the browser.
+        v=round(float(vd), 6), profile=_r(w, 7),
         shapes=[_r(bv, 4) for bv in model.basis], shape_names=SHAPE_NAMES[: len(model.basis)],
         shape_share=_r(model.basis_share, 3),
         validation=dict(

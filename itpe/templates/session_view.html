@@ -78,6 +78,14 @@ th { font-weight: 600; color: var(--text-secondary); font-size: 12.5px; }
 .shape .sc { font-size: 12.5px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 details { margin-top: 10px; font-size: 13px; }
 summary { cursor: pointer; color: var(--text-secondary); }
+.trade { display: flex; flex-wrap: wrap; gap: 12px 18px; align-items: flex-end; margin-bottom: 12px; }
+.trade label { font-size: 12.5px; color: var(--text-secondary); display: flex; flex-direction: column; gap: 4px; }
+.trade input, .trade select { font: inherit; font-size: 15px; padding: 7px 9px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--surface-1); color: var(--text-primary); width: 130px; font-variant-numeric: tabular-nums; }
+.trade select { width: 170px; }
+.trade button { font: inherit; font-size: 13.5px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1); color: var(--text-primary); cursor: pointer; }
+.odds { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.odds .tile { background: var(--surface-0); }
 .pill { display: inline-block; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--border); font-size: 12.5px; color: var(--text-secondary); }
 text { font-family: inherit; }
 </style>
@@ -108,6 +116,19 @@ text { font-family: inherit; }
     <div class="legend" id="mainLegend"></div>
     <div class="chart" id="mainChart"><div class="tip"></div></div>
     <details><summary>Forecast as a table</summary><div class="tablewrap" id="fanTable"></div></details>
+  </div>
+
+  <div class="card" id="tradeCard">
+    <h2>Check a trade: target and stop</h2>
+    <p class="sub">Enter a target and a stop on opposite sides of the current price. The odds assume no edge in direction: they come only from distance, time left, and how volatile the session is running. They are the bar your own read has to beat.</p>
+    <div class="trade">
+      <label>Target price <input type="number" id="tTarget" step="0.25" inputmode="decimal"></label>
+      <label>Stop price <input type="number" id="tStop" step="0.25" inputmode="decimal"></label>
+      <label>Time limit <select id="tLimit"><option value="60">Next 60 minutes</option><option value="cash">By 13:00 (cash close)</option><option value="close" selected>By 14:00 (close)</option></select></label>
+      <button type="button" id="tReset">Reset to example</button>
+    </div>
+    <div class="odds" id="tradeOdds"></div>
+    <p class="note" id="tradeNote"></p>
   </div>
 
   <div class="card">
@@ -203,6 +224,8 @@ function drawMain() {
   let lo = Math.min(...past, ...s.b90[0]), hi = Math.max(...past, ...s.b90[1]);
   for (const t of s.targets) { lo = Math.min(lo, t.price); hi = Math.max(hi, t.price); }
   if (showFuture) { lo = Math.min(lo, ...cs.path); hi = Math.max(hi, ...cs.path); }
+  const tr = tradeInputs();
+  for (const v of [tr.target, tr.stop]) if (isFinite(v) && v > 0 && Math.abs(v / cs.path[now] - 1) < 0.08) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
   const pad = (hi - lo) * 0.06; lo -= pad; hi += pad;
   const x = (min) => m.l + (W - m.l - m.r) * min / M;
   const y = (p) => m.t + (H - m.t - m.b) * (1 - (p - lo) / (hi - lo));
@@ -237,6 +260,12 @@ function drawMain() {
       el("text", { x: W - m.r + 6, y: y(t.price) - 2, "font-size": 11.5, fill: css("--text-primary") }, svg, t.name);
       el("text", { x: W - m.r + 6, y: y(t.price) + 12, "font-size": 11, fill: sec }, svg, t.touched ? "touched " + t.touched : pct(t.pclose) + " by close");
     }
+  }
+  // The user's target and stop
+  for (const [v, name] of [[tr.target, "Target"], [tr.stop, "Stop"]]) {
+    if (!isFinite(v) || v < lo || v > hi) continue;
+    el("line", { x1: x(now), x2: W - m.r, y1: y(v), y2: y(v), stroke: css("--text-primary"), "stroke-width": 1.5 }, svg);
+    el("text", { x: W - m.r - 4, y: y(v) - 4, "text-anchor": "end", "font-size": 11.5, "font-weight": 600, fill: css("--text-primary") }, svg, `${name} ${fmt(v)}`);
   }
   // Route to nearest untouched target
   const open = s.targets.filter((t) => !t.touched && t.path);
@@ -379,6 +408,74 @@ function drawValidation() {
     + `Directional gate: ${v.tier_b ? "passed" : "not passed"}` + (v.tier_b ? `, positive in ${v.years_positive} of ${v.years} simulated years. ` : ". ") + lean;
 }
 
+// --- Target and stop check ---------------------------------------------------
+// Runs the random-walk baseline in the page: same volatility profile, same
+// session volatility scale and in-session volatility update as the engine.
+const trade = { target: NaN, stop: NaN, edited: false };
+function tradeInputs() { return { target: parseFloat($("tTarget").value), stop: parseFloat($("tStop").value) }; }
+function exampleTrade() {
+  const cs = DATA.cases[state.c], s = cs.snaps[state.b], p = cs.path[s.minute];
+  const open = s.targets.filter((t) => !t.touched && t.price > p);
+  const target = open.length ? open[0].price : Math.round(p * 1.004 * 4) / 4;
+  const stop = Math.round((p - (target - p) / 2) * 4) / 4;
+  $("tTarget").value = target.toFixed(2); $("tStop").value = stop.toFixed(2);
+}
+function mulberry(seed) {
+  let a = seed >>> 0;
+  return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+}
+function tradeOdds(cs, s, target, stop, endMinute, nSims = 8000, seed = 12345) {
+  const now = s.minute, p0 = cs.path[now], dT = Math.log(target / p0), dS = Math.log(stop / p0), long = dT > 0;
+  const n = endMinute - now, sig = new Float64Array(n);
+  for (let i = 0; i < n; i++) sig[i] = cs.v * Math.sqrt(cs.profile[now + i]);
+  const u = mulberry(seed);
+  let spare = null;
+  const gauss = () => {
+    if (spare !== null) { const g = spare; spare = null; return g; }
+    let a = 0; while (a === 0) a = u();
+    const r = Math.sqrt(-2 * Math.log(a)), th = 2 * Math.PI * u();
+    spare = r * Math.sin(th); return r * Math.cos(th);
+  };
+  let nT = 0, nS = 0, sumNeither = 0; const arrivals = [];
+  for (let k = 0; k < nSims; k++) {
+    const mult = Math.exp(s.mult[0] + s.mult[1] * gauss());
+    let x = 0, done = false;
+    for (let i = 0; i < n; i++) {
+      x += mult * sig[i] * gauss();
+      if (long ? x >= dT : x <= dT) { nT++; arrivals.push(now + i + 1); done = true; break; }
+      if (long ? x <= dS : x >= dS) { nS++; done = true; break; }
+    }
+    if (!done) sumNeither += p0 * (Math.exp(x) - 1) * (long ? 1 : -1);
+  }
+  arrivals.sort((a, b) => a - b);
+  const nN = nSims - nT - nS;
+  return { pTarget: nT / nSims, pStop: nS / nSims, pNeither: nN / nSims,
+    arrival: arrivals.length ? arrivals[Math.floor(arrivals.length / 2)] : null, neitherPnl: nN ? sumNeither / nN : 0 };
+}
+window.tradeOdds = tradeOdds;
+function drawTrade() {
+  const cs = DATA.cases[state.c], s = cs.snaps[state.b], p = cs.path[s.minute];
+  if (!trade.edited) exampleTrade();
+  const { target, stop } = tradeInputs(), lim = $("tLimit").value;
+  const end = lim === "60" ? Math.min(s.minute + 60, DATA.minutes) : lim === "cash" ? DATA.cash_close : DATA.minutes;
+  const box = $("tradeOdds"), note = $("tradeNote");
+  const fail = (msg) => { box.innerHTML = ""; note.textContent = msg; };
+  if (!isFinite(target) || !isFinite(stop) || target <= 0 || stop <= 0) return fail("Enter a target price and a stop price.");
+  if ((target - p) * (stop - p) >= 0) return fail(`The target and the stop must be on opposite sides of the current price (${fmt(p)}).`);
+  if (end <= s.minute) return fail("That time limit has already passed at this update. Choose a later one.");
+  const o = tradeOdds(cs, s, target, stop, end);
+  const reward = Math.abs(target - p), risk = Math.abs(stop - p), endClock = clockOf(end);
+  const tile = (k, v, n) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="n">${n}</div></div>`;
+  box.innerHTML = tile("Target first", pct(o.pTarget), o.arrival ? "typical arrival " + clockOf(o.arrival) : "not reached in any scenario")
+    + tile("Stop first", pct(o.pStop), `${fmt(risk)} points of risk`)
+    + tile("Neither by " + endClock, pct(o.pNeither), `average result then ${o.neitherPnl >= 0 ? "+" : ""}${fmt(o.neitherPnl)} points`)
+    + tile("Reward to risk", (reward / risk).toFixed(2) + " to 1", `${fmt(reward)} points of reward`);
+  const ev = o.pTarget * reward - o.pStop * risk + o.pNeither * o.neitherPnl;
+  note.textContent = `${target > p ? "Long" : "Short"} from ${fmt(p)} at ${s.clock}. With no edge, the expected result of this trade is about zero before costs `
+    + `(this run: ${ev >= 0 ? "+" : ""}${fmt(ev)} points, which is simulation noise). So ${pct(o.pTarget)} is the bar: the trade only pays if your read makes the target come first more often than that. `
+    + `These odds ignore any lean shown in the Direction tile. Based on 8,000 simulated paths; figures can move by about a point between runs.`;
+}
+
 function drawCalib() {
   const c = DATA.cases[state.c].validation.calib, host = $("calibChart");
   const [svg, W] = freshSvg(host, 240), H = 240, m = { l: 44, r: 14, t: 10, b: 38 };
@@ -410,13 +507,13 @@ function render() {
   const cs = DATA.cases[state.c], s = cs.snaps[state.b];
   $("banner").innerHTML = `<b>Simulated data, not NQ.</b> ${cs.note}`;
   $("clock").textContent = s.clock; $("slider").value = state.b;
-  drawTiles(); drawMain(); drawTargets(); drawShapes(); drawValidation(); drawCalib();
+  drawTrade(); drawTiles(); drawMain(); drawTargets(); drawShapes(); drawValidation(); drawCalib();
 }
 
 function init() {
   DATA.cases.forEach((c, i) => {
     const b = document.createElement("button"); b.type = "button"; b.textContent = c.label;
-    b.addEventListener("click", () => { state.c = i; sync(); render(); });
+    b.addEventListener("click", () => { state.c = i; trade.edited = false; sync(); render(); });
     $("caseSeg").appendChild(b);
   });
   const sync = () => [...$("caseSeg").children].forEach((b, i) => b.setAttribute("aria-pressed", i === state.c));
@@ -425,6 +522,9 @@ function init() {
   $("prev").addEventListener("click", () => { state.b = Math.max(0, state.b - 1); render(); });
   $("next").addEventListener("click", () => { state.b = Math.min(DATA.buckets - 1, state.b + 1); render(); });
   $("showFuture").addEventListener("change", render); $("showRoute").addEventListener("change", render);
+  for (const id of ["tTarget", "tStop"]) $(id).addEventListener("input", () => { trade.edited = true; render(); });
+  $("tLimit").addEventListener("change", render);
+  $("tReset").addEventListener("click", () => { trade.edited = false; render(); });
   $("mainLegend").innerHTML = `<span><i class="sw line"></i>Price so far</span><span><i class="sw dash"></i>Expected path</span>
     <span><i class="sw" style="background:var(--band-50)"></i>50% band</span><span><i class="sw" style="background:var(--band-90)"></i>90% band</span>
     <span><i class="sw lvl"></i>Target level</span><span><i class="sw route"></i>Route if the nearest target is reached (shown when the odds are 5% or more)</span><span><i class="sw ghost"></i>What happened next</span>`;
