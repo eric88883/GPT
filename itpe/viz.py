@@ -14,9 +14,10 @@ from pathlib import Path
 
 import numpy as np
 
-from . import abstain, config as C, null, paths, scoring, shape, sim
+from . import abstain, calibration, config as C, null, paths, scoring, shape, sim, wavelet
 
 TEMPLATE = Path(__file__).parent / "templates" / "session_view.html"
+DIAG_TEMPLATE = Path(__file__).parent / "templates" / "diagnostics.html"
 SHAPE_NAMES = ["Drift", "One bend", "Two bends", "Three bends"]
 
 
@@ -49,6 +50,22 @@ def build_case(label: str, note: str, seed: int, momentum: float, train: int = 1
     sc = scoring.evaluate(oos, v[train:], w, err, model)
     tb = scoring.tier_b(sc)
     ab = abstain.evaluate(oos, v[train:], w, err, model, ens, tb.passing_buckets)
+
+    # Target-odds calibration, for the odds as this case displays them.
+    if model.is_null:
+        cp, co, cn = calibration.collect(oos, v[train:], w, err)
+        calib_source = "baseline formula"
+    else:
+        part = s.slice(train, train + 500)
+        res = calibration.shape_target_skill(part, v[train : train + 500], w, err, model)
+        cp, co, cn = res["preds"], res["outcomes"], part.n
+        calib_source = "shape model simulation"
+    rel = calibration.reliability(cp, co, cn)
+    calib = dict(
+        source=calib_source, cases=rel.n, sessions=rel.n_sessions, max_gap=round(100 * rel.max_gap(), 1),
+        bins=[dict(stated=round(float(a), 3), true=round(float(b), 3), n=int(c))
+              for a, b, c in zip(rel.mean_pred, rel.freq, rel.count) if c >= 50],
+    )
 
     d = _pick_session(s, train)
     logp, vd = s.logp[d], v[d]
@@ -113,6 +130,7 @@ def build_case(label: str, note: str, seed: int, momentum: float, train: int = 1
             cover50=_r(sc.cover50.mean(axis=0), 3), cover90=_r(sc.cover90.mean(axis=0), 3),
             lean_share=round(ab.share_shown, 4),
             lean_hit=None if np.isnan(ab.hit_rate) else round(ab.hit_rate, 3),
+            calib=calib,
         ),
     )
 
@@ -123,6 +141,60 @@ def write_html(cases: list[dict], out: str | Path) -> Path:
         cash_close=C.CASH_CLOSE_MINUTE, open_clock=C.SESSION_OPEN_PT,
     )
     html = TEMPLATE.read_text().replace("/*DATA*/null", json.dumps(payload, separators=(",", ":")))
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(html)
+    return out
+
+
+def _encode_map(wm: "wavelet.WaveletMap", group: int = 3) -> list[str]:
+    """One string per scale: '0' not shown, '1'-'9' strength, 'm' too near the data's edge."""
+    n_scales, t = wm.ratio.shape
+    cols = t // group
+    ratio = np.where(wm.shown, wm.ratio, 0.0)[:, : cols * group].reshape(n_scales, cols, group).max(axis=2)
+    masked = wm.masked[:, : cols * group].reshape(n_scales, cols, group).all(axis=2)
+    with np.errstate(divide="ignore"):
+        level = np.clip(np.round(1 + 8 * np.log(np.maximum(ratio, 1e-9) / 4) / np.log(8)), 1, 9).astype(int)
+    rows = []
+    for i in range(n_scales):
+        chars = np.where(masked[i], "m", np.where(ratio[i] > 0, level[i].astype(str), "0"))
+        rows.append("".join(chars))
+    return rows
+
+
+def build_diagnostic_case(label: str, note: str, window: int = 120, train: int = 1000, n: int = 3000, **sim_kw) -> dict:
+    s = sim.simulate(n, **sim_kw)
+    v = paths.vol_forecast(paths.realized_vol(s))
+    raw = s.bucket_returns()
+    x = raw / v[:, None]
+    maps = {}
+    for kind in ("direction", "magnitude"):
+        wm = wavelet.wavelet_map(x[-window:], kind)
+        maps[kind] = dict(
+            rows=_encode_map(wm), share=round(wm.share_shown, 4),
+            average=_r(np.nan_to_num(wm.average, nan=1.0), 3),
+            average_lo=_r(np.nan_to_num(wm.average_lo, nan=1.0), 3),
+            average_hi=_r(np.nan_to_num(wm.average_hi, nan=1.0), 3),
+            assessed=[bool(b) for b in ~np.isnan(wm.average)],
+        )
+    per = wavelet.periods()
+    cs = wavelet.cross_scale(raw[train:], x[train:])
+    return dict(
+        label=label, note=note, window=window, group=3,
+        periods=_r(per, 2), period_labels=[wavelet.period_label(p) for p in per],
+        maps=maps,
+        cross=dict(
+            sessions=int(n - train), windows=cs.windows,
+            magnitude=_r(cs.magnitude, 3), magnitude_p=_r(cs.magnitude_p, 3),
+            direction=_r(cs.direction, 3), direction_p=_r(cs.direction_p, 3),
+            agreement=_r(cs.sign_agreement, 3),
+        ),
+    )
+
+
+def write_diagnostics_html(cases: list[dict], out: str | Path) -> Path:
+    payload = dict(cases=cases, buckets=C.BUCKETS, bucket_minutes=C.BUCKET_MINUTES)
+    html = DIAG_TEMPLATE.read_text().replace("/*DATA*/null", json.dumps(payload, separators=(",", ":")))
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(html)

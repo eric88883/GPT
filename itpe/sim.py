@@ -6,8 +6,12 @@ The generator is a driftless random walk in log price with:
     at the cash close, quiet after it),
   - an overnight segment that sets the overnight high and low.
 
-An optional momentum parameter makes 15-minute returns autocorrelated, so the
-diagnostics can be shown to detect structure when structure exists.
+Optional planted structure, so the diagnostics can be shown to detect
+structure when it exists:
+  - `momentum`: 15-minute returns follow the previous bucket's. A single value
+    for every session, or one value per session to plant a burst.
+  - `trend`: a slow hidden state, persistent across days, tilts each session's
+    direction.
 """
 
 from dataclasses import dataclass
@@ -56,11 +60,17 @@ def true_profile() -> np.ndarray:
 def simulate(
     n_sessions: int,
     seed: int = 0,
-    momentum: float = 0.0,
+    momentum=0.0,
     mean_vol: float = 0.012,
+    trend: float = 0.0,
     start_price: float = 20000.0,
 ) -> Sessions:
-    """Simulate sessions. `momentum` is the AR(1) coefficient on 15-minute returns."""
+    """Simulate sessions.
+
+    `momentum` is the AR(1) coefficient on 15-minute returns (float, or an
+    array with one value per session). `trend` scales a day-to-day persistent
+    drift, in units of the session's volatility.
+    """
     rng = np.random.default_rng(seed)
     w = true_profile()
 
@@ -74,6 +84,15 @@ def simulate(
         lv[d] = x
     vol = mean_vol * np.exp(lv + rng.normal(0, shock_sd, n_sessions))
 
+    momentum = np.broadcast_to(np.asarray(momentum, float), (n_sessions,))
+    g = np.zeros(n_sessions)
+    if trend:
+        trng = np.random.default_rng(seed + 7919)  # separate stream: leaves the base path unchanged
+        state = trng.normal()
+        for d in range(n_sessions):
+            state = 0.9 * state + trng.normal(0, np.sqrt(1 - 0.81))
+            g[d] = state
+
     logp = np.empty((n_sessions, C.MINUTES + 1))
     on_high = np.empty(n_sessions)
     on_low = np.empty(n_sessions)
@@ -83,10 +102,12 @@ def simulate(
         on_path = prev_close + np.concatenate([[0.0], np.cumsum(on_steps)])
         on_high[d], on_low[d] = on_path.max(), on_path.min()
         r = rng.normal(0, 1, C.MINUTES) * vol[d] * np.sqrt(w)
-        if momentum:
+        if trend:
+            r = r + trend * vol[d] * g[d] * w
+        if momentum[d]:
             rb = r.reshape(C.BUCKETS, C.BUCKET_MINUTES)
             for b in range(1, C.BUCKETS):
-                carry = momentum * rb[b - 1].sum()
+                carry = momentum[d] * rb[b - 1].sum()
                 rb[b] += carry / C.BUCKET_MINUTES
             r = rb.reshape(-1)
         logp[d] = on_path[-1] + np.concatenate([[0.0], np.cumsum(r)])

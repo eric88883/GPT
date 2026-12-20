@@ -51,3 +51,10 @@ def test_html_is_self_contained(case, tmp_path):
     assert "http://" not in html.replace("http://www.w3.org/2000/svg", "") and "https://" not in html
     payload = html.split("const DATA = ", 1)[1].split(";\nconst NS", 1)[0]
     assert json.loads(payload)["buckets"] == C.BUCKETS
+
+
+def test_calibration_data_is_present(case):
+    c = case["validation"]["calib"]
+    assert c["source"] == "baseline formula" and len(c["bins"]) >= 5
+    assert all(0 <= b["stated"] <= 1 and 0 <= b["true"] <= 1 and b["n"] >= 50 for b in c["bins"])
+    assert c["max_gap"] < 8

@@ -112,4 +112,5 @@ def shape_target_skill(
     bm, bn = float(((pm - out) ** 2).mean()), float(((pn - out) ** 2).mean())
     diff = (pn - out) ** 2 - (pm - out) ** 2
     se = float(diff.std(ddof=1) / np.sqrt(len(diff)))
-    return dict(n=len(out), brier_shape=bm, brier_baseline=bn, skill=1 - bm / bn, diff=float(diff.mean()), diff_se=se)
+    return dict(n=len(out), brier_shape=bm, brier_baseline=bn, skill=1 - bm / bn, diff=float(diff.mean()), diff_se=se,
+                preds=pm, preds_baseline=pn, outcomes=out)
