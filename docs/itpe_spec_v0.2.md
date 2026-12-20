@@ -117,3 +117,44 @@ Python is the source of truth. Planned modules: ingest, path builder, calendar s
 2. Data sample from Sierra: a few weeks of 1-minute NQ bars to confirm format, then the full history (blocks step 2).
 3. Normalization: realized volatility is the default; owner to confirm or name an implied measure.
 4. History span actually available, and whether it is tick or 1-minute.
+
+## 13. Prior art (search run 2026-12-20)
+
+Method: web search of abstracts, repository listings, and vendor pages. Full texts were not read. Each entry states how far it was verified. Entries marked "not verified this session" come from general knowledge and should be checked before being relied on.
+
+### 13.1 Academic work closest to this design
+
+| Work | What it does | Reported result | Verification |
+|---|---|---|---|
+| Kokoszka and Reimherr, "Predictability of shapes of intraday price curves," Econometrics Journal 16(3), 2013, pp. 285-308 | Functional data framework for testing whether intraday price curve shapes are predictable | A small study of large US corporations found the shapes were not predictable | Abstract (Penn State repository) |
+| Shang, "Forecasting intraday S&P 500 index returns: a functional time series approach," Journal of Forecasting 36(7), 2017, pp. 741-755 | Treats each day's intraday curve as one function; forecasts next-day curve; dynamic updating revises point and interval forecasts as the day's data arrive; 5-minute S&P 500 data | Accuracy figures not seen | Abstract and listing only; full text restricted |
+| Kokoszka and Zhang, Statistical Modelling 12(4), 2012 | Functional regression on cumulative intraday return curves | Complex functional models did not beat a simple model | Search summary of abstract |
+| Shang and Ji, arXiv 2305.16531 (2023) | Sieve bootstrap interval forecasts with dynamic updating, 5-minute cumulative intraday returns, S&P/ASX All Ordinaries | Not seen | Listing only |
+| Gao, Han, Li and Zhou, "Market intraday momentum," Journal of Financial Economics 129(2), 2018, pp. 394-414 | First half-hour return (from prior close) predicts last half-hour return; S&P 500 ETF, 1993-2013 | Predictive R-squared 1.6 percent; out-of-sample R-squared 1.2 percent; stronger on high volatility and volume days | Abstract and listings |
+| Rosa (US equities; citation details not captured) | Overnight return predicting last half-hour | Predictability disappears in the out-of-sample period | Search summary only |
+| Mesfin, "A Validated Volatility-Volume-Gap Classifier for Regime Identification in MNQ Intraday Data," arXiv 2605.11423 (2026) | Classifies Micro Nasdaq-100 futures days from overnight gap, first 30-minute return, and relative volume; 947 days of 5-minute data, 2021-2025; expanding-window thresholds | Finds a small set of days with morning continuation then late reversal; best trading configuration failed year-stability criteria; author frames it as descriptive, not predictive; about 40 positive days in four years | Abstract and secondary summaries; specific figures from secondary summaries |
+| Andersen and Bollerslev (1997), intraday volatility periodicity | U-shaped intraday volatility pattern | Robust | Not verified this session |
+
+Unread leads surfaced by the search: arXiv 2610.16311 ("Measuring intraday return-shape geometry with modified Brownian motion"); arXiv 1508.04900 (intraday market states by temporal clustering, with an online detection scheme).
+
+### 13.2 Practitioner tools with overlapping intent
+
+| Tool or approach | Overlap | Gap versus this design | Verification |
+|---|---|---|---|
+| Ehlers sine wave and Hilbert transform cycle indicators (many TradingView implementations) | Reports a cycle phase in real time | No out-of-sample evidence found; vendor pages note results depend on parameter tuning | Search found only platform script pages |
+| Hurst cycle analysis, Sentient Trader | Cycle phase across nested timeframes | Evidence not searched | Not verified this session |
+| Market Profile day types (Dalton) | Named session shapes | Discretionary; no calibrated probabilities during the session | Not verified this session |
+| Edgeful | 150-plus statistical reports for futures including NQ: gap fills, opening-range breakouts, by session and weekday | Raw historical frequencies over short lookbacks (examples cite 6 months); no path forecast, no null comparison | Vendor site and blog |
+| Seasonality charting (Seasonax, platform average-day overlays) | Mean historical path | No conditioning on today's path, no updating | Not verified this session |
+
+### 13.3 What was not found
+
+- A product or paper that gives a probability over session shapes at the open for NQ, updates it through the session, and reports calibration against a random-walk null. Absence in a brief search is not proof of absence. Proprietary desk tools would not be visible.
+- A replication of the first/last half-hour effect specifically on NQ futures.
+
+### 13.4 Implications for this spec
+
+1. The method in Sections 4 to 6 is established (Shang 2017 and follow-on work). Step 3 should implement the published approach, not a new one.
+2. The most directly relevant academic test (Kokoszka and Reimherr 2013) found shapes not predictable in its sample. The closest NQ-family study (Mesfin 2026) found describable structure that did not survive as a stable signal. The gate in Section 7 is therefore more likely to fail than pass at 09:30. Section 9's expectation stands and is, if anything, optimistic.
+3. The best-documented directional effect has an out-of-sample R-squared near 1 percent, with at least one study reporting it vanishing out of sample. First half-hour return and overnight gap should be inputs, with that size of effect as the benchmark for what "skill" looks like.
+4. The 15-minute updater (shape elimination as the day progresses) is the part with published method support and the weakest dependence on open-time predictability. It should be treated as the primary deliverable, with the open forecast as secondary.
