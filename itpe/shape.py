@@ -274,3 +274,59 @@ def update(
         score_sd=s_sd,
         score_so_far=so_far,
     )
+
+
+
+def simulate_minutes(
+    model: ShapeModel,
+    logp_so_far: np.ndarray,
+    v: float,
+    w: np.ndarray,
+    mult: tuple[float, float],
+    n_sims: int,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """Remaining 1-minute paths under the shape model, shape (n_sims, remaining minutes).
+
+    Values are cumulative log returns from the current price. Works at any
+    minute, so the target table can refresh every minute with the shape model
+    behind it. Completed buckets condition the model. Within the bucket in
+    progress, the part already traded is taken as given and the remainder is
+    drawn with independent increments. Minute steps inside each bucket follow
+    the volatility profile and are tied to the bucket's drawn total.
+
+    With the random-walk setting this reproduces the baseline's simulation.
+    """
+    minute = len(logp_so_far) - 1
+    b_done, j = divmod(minute, C.BUCKET_MINUTES)
+    wb = np.sqrt(bucket_weights(w))
+    completed = np.diff(logp_so_far[: b_done * C.BUCKET_MINUTES + 1 : C.BUCKET_MINUTES])
+    k = np.exp(rng.normal(mult[0], mult[1], n_sims))
+    totals = []  # one array of per-sim totals for each remaining bucket piece
+    observed = np.broadcast_to(completed, (n_sims, b_done))
+    if j:
+        lo = b_done * C.BUCKET_MINUTES
+        f = w[lo : lo + j].sum() / w[lo : lo + C.BUCKET_MINUTES].sum()
+        a, chol = model.conditional(b_done)
+        u1 = completed / (v * wb[:b_done])
+        carry0 = float(a[0] @ u1) if b_done else 0.0
+        drift0 = float(model.mean[b_done] - (a[0] @ model.mean[:b_done] if b_done else 0.0))
+        rem_std = (1 - f) * (carry0 + k * drift0) + np.sqrt(1 - f) * k * chol[0, 0] * rng.normal(size=n_sims)
+        rem = rem_std * v * wb[b_done]
+        totals.append(rem)
+        current_total = (logp_so_far[-1] - logp_so_far[lo]) + rem
+        observed = np.concatenate([observed, current_total[:, None]], axis=1)
+    if observed.shape[1] < C.BUCKETS:
+        later = simulate_buckets(model, observed, v, w, mult, 1, rng, k=k[:, None])[:, 0, :]
+        totals.extend(later.T)
+    # Fill minutes inside each piece: profile-weighted steps tied to the piece total.
+    out = np.empty((n_sims, C.MINUTES - minute))
+    pos = minute
+    for total in totals:
+        end = (pos // C.BUCKET_MINUTES + 1) * C.BUCKET_MINUTES
+        ww = w[pos:end]
+        e = rng.normal(size=(n_sims, end - pos)) * np.sqrt(ww) * (v * k)[:, None]
+        e += (ww / ww.sum())[None, :] * (total - e.sum(axis=1))[:, None]
+        out[:, pos - minute : end - minute] = e
+        pos = end
+    return np.cumsum(out, axis=1)

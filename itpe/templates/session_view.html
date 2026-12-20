@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ITPE session view (simulated)</title>
+<style>
+.viz-root {
+  color-scheme: light;
+  --surface-0: #f5f5f3; --surface-1: #ffffff; --border: #e2e2de;
+  --text-primary: #191919; --text-secondary: #666666; --grid: #e9e9e6;
+  --series-1: #257de0; --series-2: #f47230;
+  --band-90: #cce3fd; --band-50: #9dc8f7;
+  --neutral: #7a7a7a; --ghost: #b5b5b5;
+  --warn-bg: #fff4d6; --warn-text: #5c4300; --warn-border: #e8c66a;
+}
+@media (prefers-color-scheme: dark) {
+  .viz-root {
+    color-scheme: dark;
+    --surface-0: #111111; --surface-1: #191919; --border: #333333;
+    --text-primary: #efefef; --text-secondary: #9c9c9c; --grid: #2c2c2c;
+    --series-1: #338ced; --series-2: #e76624;
+    --band-90: #0e3d7e; --band-50: #1757ac;
+    --neutral: #a0a0a0; --ghost: #5c5c5c;
+    --warn-bg: #3a2f10; --warn-text: #f1dfa6; --warn-border: #6b5518;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+.viz-root { background: var(--surface-0); color: var(--text-primary); min-height: 100vh;
+  font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; padding: 20px 16px 48px; }
+.wrap { max-width: 1040px; margin: 0 auto; }
+h1 { font-size: 22px; margin: 0 0 4px; font-weight: 650; }
+h2 { font-size: 16px; margin: 0 0 2px; font-weight: 650; }
+.sub { color: var(--text-secondary); margin: 0 0 12px; font-size: 13.5px; }
+.banner { background: var(--warn-bg); color: var(--warn-text); border: 1px solid var(--warn-border);
+  border-radius: 8px; padding: 10px 14px; margin: 12px 0 16px; font-size: 14px; }
+.card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+.controls { display: flex; flex-wrap: wrap; gap: 14px 22px; align-items: center; }
+.controls label { font-size: 13px; color: var(--text-secondary); display: flex; align-items: center; gap: 8px; }
+.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.seg button { font: inherit; font-size: 13.5px; padding: 7px 12px; border: 0; background: transparent; color: var(--text-primary); cursor: pointer; }
+.seg button[aria-pressed="true"] { background: var(--series-1); color: #fff; }
+.seg button:focus-visible, input:focus-visible { outline: 2px solid var(--series-1); outline-offset: 2px; }
+.timebar { display: flex; align-items: center; gap: 10px; flex: 1 1 320px; }
+.timebar input[type=range] { flex: 1; accent-color: var(--series-1); min-width: 140px; }
+.timebar .clock { font-variant-numeric: tabular-nums; font-weight: 650; font-size: 18px; min-width: 56px; }
+.step { font: inherit; border: 1px solid var(--border); background: var(--surface-1); color: var(--text-primary);
+  border-radius: 6px; width: 32px; height: 32px; cursor: pointer; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.tile { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+.tile .k { font-size: 12.5px; color: var(--text-secondary); }
+.tile .v { font-size: 24px; font-weight: 650; font-variant-numeric: tabular-nums; margin-top: 2px; }
+.tile .n { font-size: 12.5px; color: var(--text-secondary); margin-top: 2px; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12.5px; color: var(--text-secondary); margin: 8px 0 4px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.sw { width: 18px; height: 10px; border-radius: 2px; display: inline-block; }
+.sw.line { height: 0; border-top: 2px solid var(--series-1); border-radius: 0; }
+.sw.dash { height: 0; border-top: 2px dashed var(--series-1); border-radius: 0; }
+.sw.lvl { height: 0; border-top: 2px dashed var(--neutral); border-radius: 0; }
+.sw.ghost { height: 0; border-top: 2px solid var(--ghost); border-radius: 0; }
+.sw.route { height: 0; border-top: 2px dotted var(--series-2); border-radius: 0; }
+.chart { position: relative; width: 100%; }
+.chart svg { display: block; width: 100%; overflow: visible; }
+.tip { position: absolute; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border);
+  border-radius: 6px; padding: 6px 9px; font-size: 12.5px; box-shadow: 0 2px 8px rgba(0,0,0,.15); white-space: nowrap; display: none; z-index: 2; }
+.tip b { font-weight: 650; }
+table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+th, td { text-align: right; padding: 7px 8px; border-bottom: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+th:first-child, td:first-child { text-align: left; }
+th { font-weight: 600; color: var(--text-secondary); font-size: 12.5px; }
+.tablewrap { overflow-x: auto; }
+.note { font-size: 13px; color: var(--text-secondary); margin: 8px 0 0; }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+.shapes { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
+.shape { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+.shape .nm { font-size: 13px; font-weight: 600; }
+.shape .sc { font-size: 12.5px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+details { margin-top: 10px; font-size: 13px; }
+summary { cursor: pointer; color: var(--text-secondary); }
+.pill { display: inline-block; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--border); font-size: 12.5px; color: var(--text-secondary); }
+text { font-family: inherit; }
+</style>
+</head>
+<body>
+<div class="viz-root"><div class="wrap">
+  <h1>Session view</h1>
+  <p class="sub">Intraday Trajectory Probability Engine. Times are Pacific. Session 06:30 to 14:00, updated every 15 minutes.</p>
+  <div class="banner" id="banner"></div>
+
+  <div class="card controls">
+    <div><div class="seg" id="caseSeg" role="group" aria-label="Simulated case"></div></div>
+    <div class="timebar">
+      <button class="step" id="prev" aria-label="Previous update">&#8249;</button>
+      <input type="range" id="slider" min="0" max="29" step="1" value="12" aria-label="Update time">
+      <button class="step" id="next" aria-label="Next update">&#8250;</button>
+      <span class="clock" id="clock"></span>
+    </div>
+    <label><input type="checkbox" id="showFuture"> Show what happened next</label>
+    <label><input type="checkbox" id="showRoute" checked> Show route to nearest target</label>
+  </div>
+
+  <div class="tiles" id="tiles"></div>
+
+  <div class="card">
+    <h2>Price path and forecast</h2>
+    <p class="sub" id="mainSub"></p>
+    <div class="legend" id="mainLegend"></div>
+    <div class="chart" id="mainChart"><div class="tip"></div></div>
+    <details><summary>Forecast as a table</summary><div class="tablewrap" id="fanTable"></div></details>
+  </div>
+
+  <div class="card">
+    <h2>Targets</h2>
+    <p class="sub">Odds that each level fixed before the open is touched, from the current price and time.</p>
+    <div class="tablewrap" id="targets"></div>
+    <p class="note" id="firstTouch"></p>
+  </div>
+
+  <div class="card">
+    <h2>Position on the session shapes</h2>
+    <p class="sub">Each session is a blend of these shapes. The score so far is the part already traded; the expected score at the close includes the forecast for the rest. These shapes appear in pure noise as well, so they describe the session and do not forecast it.</p>
+    <div class="shapes" id="shapes"></div>
+  </div>
+
+  <div class="card">
+    <h2>How far to trust this</h2>
+    <p class="sub" id="valSub"></p>
+    <div class="grid2">
+      <div>
+        <h2 style="font-size:14px">Forecast skill against a random walk</h2>
+        <p class="sub">Percent improvement in path forecast, by update time, with a 95% interval. Zero means no better than a random walk.</p>
+        <div class="chart" id="skillChart"><div class="tip"></div></div>
+      </div>
+      <div>
+        <h2 style="font-size:14px">Band coverage</h2>
+        <p class="sub">How often outcomes landed inside the 50% and 90% bands. On target is 0.50 and 0.90.</p>
+        <div class="chart" id="coverChart"><div class="tip"></div></div>
+      </div>
+    </div>
+  </div>
+</div></div>
+
+<script>
+const DATA = /*DATA*/null;
+const NS = "http://www.w3.org/2000/svg";
+const $ = (id) => document.getElementById(id);
+const css = (name) => getComputedStyle(document.querySelector(".viz-root")).getPropertyValue(name).trim();
+const state = { c: 0, b: 12 };
+
+function el(tag, attrs, parent, text) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text !== undefined) e.textContent = text;
+  if (parent) parent.appendChild(e);
+  return e;
+}
+function clockOf(minute) {
+  const t = 6 * 60 + 30 + minute;
+  return String(Math.floor(t / 60)).padStart(2, "0") + ":" + String(t % 60).padStart(2, "0");
+}
+const pct = (p) => (p === null || p === undefined) ? "n/a" : Math.round(p * 100) + "%";
+const fmt = (x) => x.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+function niceTicks(lo, hi, n) {
+  const span = hi - lo, raw = span / n, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= raw);
+  const out = [];
+  for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) out.push(v);
+  return out;
+}
+function linePath(pts) { return pts.map((p, i) => (i ? "L" : "M") + p[0].toFixed(1) + " " + p[1].toFixed(1)).join(""); }
+function freshSvg(host, h) {
+  const old = host.querySelector("svg"); if (old) old.remove();
+  const w = host.clientWidth;
+  const svg = el("svg", { viewBox: `0 0 ${w} ${h}`, height: h, role: "img" });
+  host.insertBefore(svg, host.firstChild);
+  return [svg, w];
+}
+function showTip(host, x, y, html) {
+  const tip = host.querySelector(".tip");
+  tip.innerHTML = html; tip.style.display = "block";
+  const w = tip.offsetWidth, hw = host.clientWidth;
+  tip.style.left = Math.max(0, Math.min(hw - w, x + 12)) + "px";
+  tip.style.top = Math.max(0, y - 10) + "px";
+}
+function hideTip(host) { host.querySelector(".tip").style.display = "none"; }
+
+function drawMain() {
+  const cs = DATA.cases[state.c], s = cs.snaps[state.b], host = $("mainChart");
+  const narrow = host.clientWidth < 560;
+  const [svg, W] = freshSvg(host, narrow ? 300 : 380);
+  const H = narrow ? 300 : 380, m = { l: 58, r: narrow ? 12 : 96, t: 12, b: 30 };
+  const now = s.minute, BM = DATA.bucket_minutes, M = DATA.minutes;
+  const fut = s.expected.map((_, i) => (state.b + 1 + i) * BM);
+  const showFuture = $("showFuture").checked;
+  const past = cs.path.slice(0, now + 1);
+  let lo = Math.min(...past, ...s.b90[0]), hi = Math.max(...past, ...s.b90[1]);
+  for (const t of s.targets) { lo = Math.min(lo, t.price); hi = Math.max(hi, t.price); }
+  if (showFuture) { lo = Math.min(lo, ...cs.path); hi = Math.max(hi, ...cs.path); }
+  const pad = (hi - lo) * 0.06; lo -= pad; hi += pad;
+  const x = (min) => m.l + (W - m.l - m.r) * min / M;
+  const y = (p) => m.t + (H - m.t - m.b) * (1 - (p - lo) / (hi - lo));
+  const grid = css("--grid"), sec = css("--text-secondary"), s1 = css("--series-1");
+
+  for (const v of niceTicks(lo, hi, 6)) {
+    el("line", { x1: m.l, x2: W - m.r, y1: y(v), y2: y(v), stroke: grid }, svg);
+    el("text", { x: m.l - 8, y: y(v) + 4, "text-anchor": "end", "font-size": 11.5, fill: sec }, svg, Math.round(v).toLocaleString("en-US"));
+  }
+  for (let min = 30; min <= M; min += narrow ? 120 : 60) {
+    el("line", { x1: x(min), x2: x(min), y1: H - m.b, y2: H - m.b + 4, stroke: sec }, svg);
+    el("text", { x: x(min), y: H - m.b + 17, "text-anchor": "middle", "font-size": 11.5, fill: sec }, svg, clockOf(min));
+  }
+  // Cash close marker
+  el("line", { x1: x(DATA.cash_close), x2: x(DATA.cash_close), y1: m.t, y2: H - m.b, stroke: grid, "stroke-dasharray": "2 4" }, svg);
+  if (!narrow && Math.abs(x(DATA.cash_close) - x(now)) > 70)
+    el("text", { x: x(DATA.cash_close) - 4, y: m.t + 10, "text-anchor": "end", "font-size": 11, fill: sec }, svg, "cash close");
+
+  // Bands
+  const nowP = cs.path[now];
+  const band = (lows, highs, fill) => {
+    const up = [[x(now), y(nowP)], ...highs.map((v, i) => [x(fut[i]), y(v)])];
+    const dn = [[x(now), y(nowP)], ...lows.map((v, i) => [x(fut[i]), y(v)])].reverse();
+    el("path", { d: linePath(up) + linePath(dn).replace("M", "L") + "Z", fill: css(fill), stroke: "none" }, svg);
+  };
+  if (fut.length) { band(s.b90[0], s.b90[1], "--band-90"); band(s.b50[0], s.b50[1], "--band-50"); }
+
+  // Target levels
+  for (const t of s.targets) {
+    el("line", { x1: m.l, x2: W - m.r, y1: y(t.price), y2: y(t.price), stroke: css("--neutral"), "stroke-width": 1.5, "stroke-dasharray": "6 4" }, svg);
+    if (!narrow) {
+      el("text", { x: W - m.r + 6, y: y(t.price) - 2, "font-size": 11.5, fill: css("--text-primary") }, svg, t.name);
+      el("text", { x: W - m.r + 6, y: y(t.price) + 12, "font-size": 11, fill: sec }, svg, t.touched ? "touched " + t.touched : pct(t.pclose) + " by close");
+    }
+  }
+  // Route to nearest untouched target
+  const open = s.targets.filter((t) => !t.touched && t.path);
+  if ($("showRoute").checked && open.length && fut.length) {
+    const t = open.reduce((a, c) => Math.abs(c.price - nowP) < Math.abs(a.price - nowP) ? c : a);
+    const pts = [[x(now), y(nowP)], ...t.path.map((v, i) => [x(fut[i]), y(v)])];
+    el("path", { d: linePath(pts), fill: "none", stroke: css("--series-2"), "stroke-width": 2, "stroke-dasharray": "2 4", "stroke-linecap": "round" }, svg);
+  }
+  if (showFuture) {
+    const pts = cs.path.slice(now).map((v, i) => [x(now + i), y(v)]);
+    el("path", { d: linePath(pts), fill: "none", stroke: css("--ghost"), "stroke-width": 1.5 }, svg);
+  }
+  if (fut.length) {
+    const pts = [[x(now), y(nowP)], ...s.expected.map((v, i) => [x(fut[i]), y(v)])];
+    el("path", { d: linePath(pts), fill: "none", stroke: s1, "stroke-width": 2, "stroke-dasharray": "6 5" }, svg);
+  }
+  el("path", { d: linePath(past.map((v, i) => [x(i), y(v)])), fill: "none", stroke: s1, "stroke-width": 2, "stroke-linejoin": "round" }, svg);
+  el("line", { x1: x(now), x2: x(now), y1: m.t, y2: H - m.b, stroke: css("--text-secondary"), "stroke-width": 1 }, svg);
+  el("circle", { cx: x(now), cy: y(nowP), r: 4.5, fill: s1, stroke: css("--surface-1"), "stroke-width": 2 }, svg);
+  el("text", { x: x(now) + (now > M * 0.8 ? -6 : 6), y: H - m.b - 6, "text-anchor": now > M * 0.8 ? "end" : "start", "font-size": 11.5, fill: sec }, svg, "now " + s.clock);
+
+  // Hover
+  const cross = el("line", { y1: m.t, y2: H - m.b, stroke: sec, "stroke-width": 1, "stroke-dasharray": "3 3", visibility: "hidden" }, svg);
+  const over = el("rect", { x: m.l, y: m.t, width: W - m.l - m.r, height: H - m.t - m.b, fill: "transparent" }, svg);
+  const move = (ev) => {
+    const r = svg.getBoundingClientRect(), px = (ev.touches ? ev.touches[0].clientX : ev.clientX) - r.left;
+    let min = Math.round((px - m.l) / (W - m.l - m.r) * M); min = Math.max(0, Math.min(M, min));
+    let html, cx;
+    if (min <= now) { cx = x(min); html = `<b>${clockOf(min)}</b><br>Price ${fmt(cs.path[min])}`; }
+    else {
+      const i = Math.max(0, Math.min(fut.length - 1, Math.round(min / BM) - state.b - 1));
+      cx = x(fut[i]);
+      html = `<b>${clockOf(fut[i])}</b> forecast<br>Expected ${fmt(s.expected[i])}<br>50% band ${fmt(s.b50[0][i])} to ${fmt(s.b50[1][i])}<br>90% band ${fmt(s.b90[0][i])} to ${fmt(s.b90[1][i])}`;
+      if (showFuture) html += `<br>Actual ${fmt(cs.path[fut[i]])}`;
+    }
+    cross.setAttribute("x1", cx); cross.setAttribute("x2", cx); cross.setAttribute("visibility", "visible");
+    showTip(host, cx, m.t + 8, html);
+  };
+  over.addEventListener("mousemove", move); over.addEventListener("touchstart", move, { passive: true }); over.addEventListener("touchmove", move, { passive: true });
+  over.addEventListener("mouseleave", () => { cross.setAttribute("visibility", "hidden"); hideTip(host); });
+
+  // Table view
+  let rows = "<table><thead><tr><th>Time</th><th>Expected</th><th>50% low</th><th>50% high</th><th>90% low</th><th>90% high</th></tr></thead><tbody>";
+  fut.forEach((t, i) => { rows += `<tr><td>${clockOf(t)}</td><td>${fmt(s.expected[i])}</td><td>${fmt(s.b50[0][i])}</td><td>${fmt(s.b50[1][i])}</td><td>${fmt(s.b90[0][i])}</td><td>${fmt(s.b90[1][i])}</td></tr>`; });
+  $("fanTable").innerHTML = rows + "</tbody></table>";
+  $("mainSub").textContent = `Price so far, and the forecast from ${s.clock} to the 14:00 close.`;
+}
+
+function drawTiles() {
+  const s = DATA.cases[state.c].snaps[state.b], L = s.lean;
+  const dir = L.decision === "no edge" ? "No edge" : (L.decision === "up" ? "\u25B2 Lean up" : "\u25BC Lean down");
+  const tiles = [
+    ["Price now", fmt(DATA.cases[state.c].path[s.minute]), "at " + s.clock],
+    ["Range used", Math.round(s.range_used * 100) + "%", "of the expected full-session range"],
+    ["Session elapsed", Math.round(s.clock_used * 100) + "%", "by typical activity, not by the clock"],
+    ["Close above now", pct(s.p_now), "close above the open: " + pct(s.p_open)],
+    ["Direction", dir, L.reason],
+  ];
+  $("tiles").innerHTML = tiles.map((t) => `<div class="tile"><div class="k">${t[0]}</div><div class="v">${t[1]}</div><div class="n">${t[2]}</div></div>`).join("");
+}
+
+function drawTargets() {
+  const s = DATA.cases[state.c].snaps[state.b];
+  let h = `<table><thead><tr><th>Level</th><th>Price</th><th>Distance</th><th>Next 60 min</th><th>By 13:00</th><th>By 14:00</th><th>Typical arrival</th></tr></thead><tbody>`;
+  const nowP = DATA.cases[state.c].path[s.minute];
+  for (const t of s.targets) {
+    const d = t.price - nowP;
+    if (t.touched) h += `<tr><td>${t.name}</td><td>${fmt(t.price)}</td><td colspan="5" style="text-align:left;color:var(--text-secondary)">touched at ${t.touched}</td></tr>`;
+    else h += `<tr><td>${t.name}</td><td>${fmt(t.price)}</td><td>${d > 0 ? "+" : ""}${fmt(d)}</td><td>${pct(t.p60)}</td><td>${t.pcash === null ? "passed" : pct(t.pcash)}</td><td>${pct(t.pclose)}</td><td>${t.arrival || "n/a"}</td></tr>`;
+  }
+  $("targets").innerHTML = h + "</tbody></table>";
+  $("firstTouch").textContent = s.first
+    ? "Touched first: " + Object.entries(s.first).map(([k, v]) => `${k === "neither" ? "neither by the close" : k.toLowerCase()} ${pct(v)}`).join(", ") + ". Typical arrival is the middle arrival time among the cases where the level is reached."
+    : (s.targets.every((t) => t.touched) ? "Both levels have been touched." : "One level remains. Typical arrival is the middle arrival time among the cases where it is reached.");
+}
+
+function drawShapes() {
+  const cs = DATA.cases[state.c], s = cs.snaps[state.b], host = $("shapes");
+  host.innerHTML = "";
+  cs.shapes.forEach((sh, i) => {
+    const d = document.createElement("div"); d.className = "shape";
+    const w = 170, h = 52, n = sh.length, mx = Math.max(...sh.map(Math.abs));
+    const pts = sh.map((v, j) => [4 + (w - 8) * j / (n - 1), h / 2 - (h / 2 - 5) * v / mx]);
+    const cut = 4 + (w - 8) * Math.max(0, state.b - 1) / (n - 1);
+    d.innerHTML = `<div class="nm">${cs.shape_names[i]} <span class="pill">${Math.round(cs.shape_share[i] * 100)}% of variation</span></div>
+      <svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img" aria-label="${cs.shape_names[i]} shape">
+        <line x1="4" x2="${w - 4}" y1="${h / 2}" y2="${h / 2}" stroke="${css("--grid")}"/>
+        <path d="${linePath(pts)}" fill="none" stroke="${css("--ghost")}" stroke-width="2"/>
+        <path d="${linePath(pts.filter((p) => p[0] <= cut + 0.01))}" fill="none" stroke="${css("--series-1")}" stroke-width="2.5"/>
+      </svg>
+      <div class="sc">So far ${s.scores.so_far[i].toFixed(1)}; expected at close ${s.scores.mean[i].toFixed(1)} &plusmn; ${s.scores.sd[i].toFixed(1)}</div>`;
+    host.appendChild(d);
+  });
+}
+
+function smallChart(hostId, series, opts) {
+  const host = $(hostId), [svg, W] = freshSvg(host, 210), H = 210, m = { l: 44, r: 58, t: 10, b: 28 };
+  const n = DATA.buckets, BM = DATA.bucket_minutes;
+  let lo = opts.lo, hi = opts.hi;
+  const x = (i) => m.l + (W - m.l - m.r) * i / (n - 1), y = (v) => m.t + (H - m.t - m.b) * (1 - (v - lo) / (hi - lo));
+  const sec = css("--text-secondary");
+  for (const v of opts.ticks) {
+    el("line", { x1: m.l, x2: W - m.r, y1: y(v), y2: y(v), stroke: css("--grid") }, svg);
+    el("text", { x: m.l - 6, y: y(v) + 4, "text-anchor": "end", "font-size": 11, fill: sec }, svg, opts.fmt(v));
+  }
+  for (const r of opts.refs || []) el("line", { x1: m.l, x2: W - m.r, y1: y(r), y2: y(r), stroke: sec, "stroke-width": 1.2, "stroke-dasharray": "4 3" }, svg);
+  for (let i = 2; i < n; i += 8) el("text", { x: x(i), y: H - 8, "text-anchor": "middle", "font-size": 11, fill: sec }, svg, clockOf(i * BM));
+  for (const s of series) {
+    if (s.lo) {
+      const up = s.hi.map((v, i) => [x(i), y(Math.min(hi, v))]), dn = s.lo.map((v, i) => [x(i), y(Math.max(lo, v))]).reverse();
+      el("path", { d: linePath(up) + linePath(dn).replace("M", "L") + "Z", fill: css(s.color), opacity: 0.18 }, svg);
+    }
+    el("path", { d: linePath(s.v.map((v, i) => [x(i), y(v)])), fill: "none", stroke: css(s.color), "stroke-width": 2 }, svg);
+    el("text", { x: W - m.r + 6, y: y(s.v[n - 1]) + 4, "font-size": 11.5, fill: css("--text-primary") }, svg, s.name);
+  }
+  const dot = el("circle", { r: 4, fill: css("--text-primary"), visibility: "hidden" }, svg);
+  const over = el("rect", { x: m.l, y: m.t, width: W - m.l - m.r, height: H - m.t - m.b, fill: "transparent" }, svg);
+  const move = (ev) => {
+    const r = svg.getBoundingClientRect(), px = (ev.touches ? ev.touches[0].clientX : ev.clientX) - r.left;
+    const i = Math.max(0, Math.min(n - 1, Math.round((px - m.l) / (W - m.l - m.r) * (n - 1))));
+    dot.setAttribute("cx", x(i)); dot.setAttribute("cy", y(series[0].v[i])); dot.setAttribute("visibility", "visible");
+    showTip(host, x(i), m.t, `<b>${clockOf(i * BM)}</b><br>` + series.map((s) => `${s.name}: ${opts.fmt(s.v[i])}` + (s.lo ? ` (${opts.fmt(s.lo[i])} to ${opts.fmt(s.hi[i])})` : "")).join("<br>"));
+  };
+  over.addEventListener("mousemove", move); over.addEventListener("touchstart", move, { passive: true });
+  over.addEventListener("mouseleave", () => { dot.setAttribute("visibility", "hidden"); hideTip(host); });
+}
+
+function drawValidation() {
+  const v = DATA.cases[state.c].validation;
+  const sLo = Math.min(-1, Math.floor(Math.min(...v.skill_lo))), sHi = Math.max(1, Math.ceil(Math.max(...v.skill_hi)));
+  smallChart("skillChart", [{ name: "Skill", v: v.skill, lo: v.skill_lo, hi: v.skill_hi, color: "--series-1" }],
+    { lo: sLo, hi: sHi, ticks: niceTicks(sLo, sHi, 4), refs: [0], fmt: (x) => (x > 0 ? "+" : "") + x.toFixed(2).replace(/\.?0+$/, "") + "%" });
+  smallChart("coverChart", [{ name: "90% band", v: v.cover90, color: "--series-1" }, { name: "50% band", v: v.cover50, color: "--series-2" }],
+    { lo: 0.4, hi: 1.0, ticks: [0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0], refs: [0.5, 0.9], fmt: (x) => x.toFixed(2) });
+  const lean = v.lean_share > 0
+    ? `A directional lean was shown in ${(v.lean_share * 100).toFixed(1)}% of cases and was right ${Math.round(v.lean_hit * 100)}% of the time.`
+    : "No directional lean was ever shown.";
+  $("valSub").textContent = `Tested on ${v.scored_sessions.toLocaleString("en-US")} simulated sessions the model had not seen (fitted on ${v.fit_sessions.toLocaleString("en-US")}). `
+    + (v.is_baseline ? "The model found no structure and is identical to the random-walk baseline. " : `The model departed from the random walk (weight ${v.shrinkage}). `)
+    + `Directional gate: ${v.tier_b ? "passed" : "not passed"}` + (v.tier_b ? `, positive in ${v.years_positive} of ${v.years} simulated years. ` : ". ") + lean;
+}
+
+function render() {
+  const cs = DATA.cases[state.c], s = cs.snaps[state.b];
+  $("banner").innerHTML = `<b>Simulated data, not NQ.</b> ${cs.note}`;
+  $("clock").textContent = s.clock; $("slider").value = state.b;
+  drawTiles(); drawMain(); drawTargets(); drawShapes(); drawValidation();
+}
+
+function init() {
+  DATA.cases.forEach((c, i) => {
+    const b = document.createElement("button"); b.type = "button"; b.textContent = c.label;
+    b.addEventListener("click", () => { state.c = i; sync(); render(); });
+    $("caseSeg").appendChild(b);
+  });
+  const sync = () => [...$("caseSeg").children].forEach((b, i) => b.setAttribute("aria-pressed", i === state.c));
+  $("slider").max = DATA.buckets - 1;
+  $("slider").addEventListener("input", (e) => { state.b = +e.target.value; render(); });
+  $("prev").addEventListener("click", () => { state.b = Math.max(0, state.b - 1); render(); });
+  $("next").addEventListener("click", () => { state.b = Math.min(DATA.buckets - 1, state.b + 1); render(); });
+  $("showFuture").addEventListener("change", render); $("showRoute").addEventListener("change", render);
+  $("mainLegend").innerHTML = `<span><i class="sw line"></i>Price so far</span><span><i class="sw dash"></i>Expected path</span>
+    <span><i class="sw" style="background:var(--band-50)"></i>50% band</span><span><i class="sw" style="background:var(--band-90)"></i>90% band</span>
+    <span><i class="sw lvl"></i>Target level</span><span><i class="sw route"></i>Route if the nearest target is reached (shown when the odds are 5% or more)</span><span><i class="sw ghost"></i>What happened next</span>`;
+  let t; window.addEventListener("resize", () => { clearTimeout(t); t = setTimeout(render, 120); });
+  sync(); render();
+}
+init();
+</script>
+</body>
+</html>

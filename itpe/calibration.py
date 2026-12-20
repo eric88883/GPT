@@ -10,7 +10,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from . import config as C
-from . import null, paths
+from . import null, paths, shape
 
 
 @dataclass
@@ -71,3 +71,45 @@ def reliability(preds: np.ndarray, outs: np.ndarray, n_sessions: int, bins: int 
         mp = np.bincount(idx, preds, bins) / count
         fr = np.bincount(idx, outs, bins) / count
     return Reliability(edges[:-1], edges[1:], count, mp, fr, float(((preds - outs) ** 2).mean()), len(preds), n_sessions)
+
+
+def shape_target_skill(
+    sessions, v, w, err, model, refresh_minutes=(60, 180, 300), n_sims: int = 300, seed: int = 0
+) -> dict:
+    """Spec Section 7, shape contribution to targets.
+
+    Touch-by-close probabilities for the overnight high and low from the shape
+    model against the same from the baseline, on the same sessions with the
+    same random seed. Returns Brier scores and the skill of the shape model
+    over the baseline (positive means the shape improved the target odds).
+    """
+    base = shape.null_model()
+    pm, pn, out = [], [], []
+    r = sessions.minute_returns()
+    for d in range(sessions.n):
+        if np.isnan(v[d]):
+            continue
+        p = sessions.logp[d]
+        for m in refresh_minutes:
+            levels = {}
+            if p[: m + 1].max() < sessions.on_high[d]:
+                levels["hi"] = sessions.on_high[d] - p[m]
+            if p[: m + 1].min() > sessions.on_low[d]:
+                levels["lo"] = sessions.on_low[d] - p[m]
+            if not levels:
+                continue
+            mult = paths.vol_multiplier_posterior(r[d, :m], v[d], w, err)
+            probs = []
+            for mdl in (model, base):
+                sims = shape.simulate_minutes(mdl, p[: m + 1], v[d], w, mult, n_sims, np.random.default_rng(seed + d * 1000 + m))
+                probs.append({row.name: row.p_by_close for row in null.target_table(sims, m, levels).rows})
+            future = p[m + 1 :]
+            for name in levels:
+                pm.append(probs[0][name])
+                pn.append(probs[1][name])
+                out.append(future.max() >= sessions.on_high[d] if name == "hi" else future.min() <= sessions.on_low[d])
+    pm, pn, out = np.array(pm), np.array(pn), np.array(out, float)
+    bm, bn = float(((pm - out) ** 2).mean()), float(((pn - out) ** 2).mean())
+    diff = (pn - out) ** 2 - (pm - out) ** 2
+    se = float(diff.std(ddof=1) / np.sqrt(len(diff)))
+    return dict(n=len(out), brier_shape=bm, brier_baseline=bn, skill=1 - bm / bn, diff=float(diff.mean()), diff_se=se)
