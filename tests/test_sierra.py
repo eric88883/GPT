@@ -98,3 +98,50 @@ def test_calibration_reads_touches_from_highs_and_lows():
     errs = ov.errors(s, np.nan_to_num(v, nan=1.0))
     p3, _, _ = calibration.collect(s, v, w, errs, refresh_minutes=(60,))
     assert len(p3) == len(p2)
+
+
+def test_contract_code_ignores_symbol_format():
+    assert sierra.contract_code("NQZ26-CME.scid") == sierra.contract_code("NQZ6.CME.scid") == sierra.contract_code("NQZ26_FUT_CME.scid") == "Z26"
+    assert sierra.contract_code("NQH27-CME.scid") == "H27" and sierra.contract_code("ES.scid") is None
+
+
+def test_value_area():
+    counts = np.array([1.0, 2, 10, 30, 12, 3, 1, 1])     # busiest row is index 3
+    poc, vah, val = sierra.value_area(20000, counts)
+    assert poc == pytest.approx(20003 + 0.375)
+    held = counts[3:5].sum() / counts.sum()               # rows 3 and 4 hold exactly 70 percent
+    assert held >= 0.70 and vah == pytest.approx(20004.75) and val == pytest.approx(20003.0)
+
+
+def test_levels_from_prior_sessions(tmp_path):
+    days = [(dt.date(2026, 7, d), 20000.0 + 10 * i) for i, d in enumerate((6, 7, 8, 9, 10, 13, 14))]
+    write_scid(tmp_path / "NQU26-CME.scid", days)
+    real = sierra.build([tmp_path / "NQU26-CME.scid"], log=lambda *_: None)
+    lv = real.sessions.levels
+    assert set(lv) == {"Prior cash high", "Prior cash low", "Prior cash close", "5-day POC", "5-day VAH", "5-day VAL"}
+    assert np.isnan(lv["Prior cash high"][0]) and np.isnan(lv["5-day POC"][4])     # not enough history yet
+    # Second session: the prior cash session ran from its open at base to minute 389.
+    assert np.exp(lv["Prior cash low"][1]) == pytest.approx(20000.0)
+    assert np.exp(lv["Prior cash close"][1]) == pytest.approx(20000.0 + 0.25 * 389)
+    assert np.exp(lv["Prior cash high"][1]) == pytest.approx(20000.0 + 0.25 * 389)
+    # From the sixth session on there are five completed sessions behind it.
+    poc, vah, val = (np.exp(lv[k][5]) for k in ("5-day POC", "5-day VAH", "5-day VAL"))
+    assert val < poc < vah and 19700 < val and vah < 20200
+    assert set(real.sessions.all_levels()) == {"Overnight high", "Overnight low"} | set(lv)
+    sierra.save(real, tmp_path / "s.npz")
+    assert np.allclose(sierra.load(tmp_path / "s.npz").sessions.levels["5-day POC"], lv["5-day POC"], equal_nan=True)
+
+
+def test_all_level_calibration_cases(tmp_path):
+    from itpe import empirical, sim
+    s = sim.simulate(260, seed=4)
+    v = paths.vol_forecast(paths.realized_vol(s))
+    w = paths.fit_profile(s)
+    prior_close = np.concatenate([[np.nan], s.logp[:-1, 390]])
+    s.levels = {"Prior cash close": prior_close}
+    pool = empirical.fit(s.slice(0, 200), v[:200], w)
+    p, o, n, names = empirical.collect(pool, s.slice(200), v[200:], all_levels=True, with_names=True)
+    assert set(names) == {"Overnight high", "Overnight low", "Prior cash close"}
+    assert len(p) == len(o) == len(names) and np.all((p >= 0) & (p <= 1))
+    p2, _, _ = empirical.collect(pool, s.slice(200), v[200:])
+    assert len(p2) == int(np.isin(names, ["Overnight high", "Overnight low"]).sum())

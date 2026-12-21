@@ -86,7 +86,7 @@ def case_from_sessions(
     logp, vd = s.logp[d], v[d]
     hi_series, lo_series = s.extremes()
     minute_r = s.minute_returns()[d]
-    levels_abs = {"Overnight high": s.on_high[d], "Overnight low": s.on_low[d]}
+    levels_abs = {k: float(a[d]) for k, a in s.all_levels().items() if np.isfinite(a[d])}
     snaps = []
     for b in range(C.BUCKETS):
         m = b * C.BUCKET_MINUTES
@@ -98,8 +98,8 @@ def case_from_sessions(
         now = logp[m]
         untouched, touched = {}, {}
         for name, lv in levels_abs.items():
-            above = lv >= logp[0]
-            hit = hi_series[d, : m + 1] >= lv if above else lo_series[d, : m + 1] <= lv
+            # Touched once the session's range so far contains the level.
+            hit = (np.maximum.accumulate(hi_series[d, : m + 1]) >= lv) & (np.minimum.accumulate(lo_series[d, : m + 1]) <= lv)
             if hit.any():
                 touched[name] = int(np.argmax(hit))
             else:

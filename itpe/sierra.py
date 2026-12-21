@@ -16,7 +16,8 @@ which follows the roll without a calendar. Prices are never back-adjusted.
 """
 
 import datetime as dt
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -30,6 +31,47 @@ EPOCH = dt.datetime(1899, 12, 30)
 US_PER_MIN = 60_000_000
 MIN_TRADED_SHARE = 0.90     # a session needs trades in at least this share of its minutes
 MAX_MINUTE_MOVE = 0.03      # a one-minute move beyond this marks the session as having a bad tick
+CASH_MINUTES = C.CASH_CLOSE_MINUTE   # the cash session is 06:30 to 13:00 Pacific
+PROFILE_SESSIONS = 5        # completed sessions in the volume profile
+PROFILE_ROW_TICKS = 4       # ticks per price row, as in the owner's NQ Levels Context study
+TICK = 0.25
+VALUE_AREA_SHARE = 0.70
+
+
+def contract_code(name: str) -> str | None:
+    """'NQZ26-CME.scid', 'NQZ6.CME.scid' and 'NQZ26_FUT_CME.scid' are all contract 'Z26'."""
+    m = re.match(r"^NQ([HMUZ])(\d{1,2})", name)
+    if not m:
+        return None
+    year = int(m.group(2))
+    return f"{m.group(1)}{year if year >= 10 else 20 + year}"
+
+
+def value_area(row0: int, counts: np.ndarray, share: float = VALUE_AREA_SHARE) -> tuple[float, float, float]:
+    """Point of control, value area high, value area low, as prices.
+
+    The value area starts at the busiest row and grows one row at a time
+    toward whichever neighbour has more volume, until it holds `share` of the
+    total. The point of control is reported at the middle of its row, the
+    value area high at the top tick of its row, the low at the bottom tick.
+    """
+    width = PROFILE_ROW_TICKS * TICK
+    i = int(np.argmax(counts))
+    lo = hi = i
+    acc, total = float(counts[i]), float(counts.sum())
+    while acc < share * total:
+        up = counts[hi + 1] if hi + 1 < len(counts) else -1.0
+        dn = counts[lo - 1] if lo > 0 else -1.0
+        if up < 0 and dn < 0:
+            break
+        if up >= dn:
+            hi += 1
+            acc += up
+        else:
+            lo -= 1
+            acc += dn
+    poc = (row0 + i) * width + (width - TICK) / 2
+    return poc, (row0 + hi) * width + (width - TICK), (row0 + lo) * width
 
 
 def _nth_sunday(year: int, month: int, n: int) -> dt.date:
@@ -62,6 +104,8 @@ class MinuteBars:
     close: np.ndarray
     volume: np.ndarray
     scale: float         # divisor applied to raw prices (100 for the scaled symbol format)
+    profiles: dict = field(default_factory=dict)   # date -> (first row, volume by price row) for the whole trading day
+    cash: dict = field(default_factory=dict)       # date -> (high, low, close) of the 06:30 to 13:00 cash session
 
 
 def read_minute_bars(path: str | Path) -> MinuteBars | None:
@@ -93,10 +137,28 @@ def read_minute_bars(path: str | Path) -> MinuteBars | None:
     minute = t // US_PER_MIN
     starts = np.flatnonzero(np.diff(minute, prepend=minute[0] - 1))
     ends = np.append(starts[1:], price.size) - 1
-    return MinuteBars(
+    bars = MinuteBars(
         path.name, minute[starts], price[starts], np.maximum.reduceat(price, starts),
         np.minimum.reduceat(price, starts), price[ends], np.add.reduceat(vol, starts), scale,
     )
+    # Volume by price for each trading day (15:00 Pacific the day before to 14:00), and the
+    # cash session's high, low and close. These feed levels for the following sessions.
+    width = PROFILE_ROW_TICKS * TICK
+    day = (EPOCH + dt.timedelta(minutes=int(minute[0]))).date()
+    last = (EPOCH + dt.timedelta(minutes=int(minute[-1]))).date()
+    while day <= last:
+        if day.weekday() < 5:
+            o = session_open_minute(day)
+            a, b = np.searchsorted(minute, [o - C.OVERNIGHT_MINUTES, o + C.MINUTES])
+            if b > a:
+                rows = np.floor(price[a:b] / width + 1e-9).astype(np.int64)
+                r0 = int(rows.min())
+                bars.profiles[day] = (r0, np.bincount(rows - r0, weights=vol[a:b]))
+            ca, cb = np.searchsorted(bars.minute, [o, o + CASH_MINUTES])
+            if cb > ca:
+                bars.cash[day] = (float(bars.high[ca:cb].max()), float(bars.low[ca:cb].min()), float(bars.close[cb - 1]))
+        day += dt.timedelta(days=1)
+    return bars
 
 
 @dataclass
@@ -165,6 +227,8 @@ def build(paths: list[str | Path], log=print) -> RealSessions:
     """Read every file, then keep for each date the session from the file with the most volume."""
     best: dict[dt.date, DaySession] = {}
     skipped: dict[dt.date, str] = {}
+    profiles: dict[str, dict] = {}   # contract -> date -> (first row, counts, total volume)
+    cash: dict[str, dict] = {}       # contract -> date -> (high, low, close)
     for p in paths:
         bars = read_minute_bars(p)
         if bars is None:
@@ -177,10 +241,38 @@ def build(paths: list[str | Path], log=print) -> RealSessions:
                 best[s.day] = s
         for day, why in skip:
             skipped.setdefault(day, why)
+        code = contract_code(bars.name)
+        for day, (r0, counts) in bars.profiles.items():
+            total = float(counts.sum())
+            held = profiles.setdefault(code, {}).get(day)
+            if held is None or total > held[2]:
+                profiles[code][day] = (r0, counts, total)
+                if day in bars.cash:
+                    cash.setdefault(code, {})[day] = bars.cash[day]
     days = sorted(best)
     used: dict[str, int] = {}
     for d in days:
         used[best[d].source] = used.get(best[d].source, 0) + 1
+    # Levels fixed by the open, from sessions before today in the same contract, so that
+    # prices are never mixed across a roll.
+    names = ["Prior cash high", "Prior cash low", "Prior cash close", "5-day POC", "5-day VAH", "5-day VAL"]
+    lv = {k: np.full(len(days), np.nan) for k in names}
+    for i, d in enumerate(days):
+        code = contract_code(best[d].source)
+        before_cash = sorted(x for x in cash.get(code, {}) if x < d)
+        if before_cash:
+            hi, lo, cl = cash[code][before_cash[-1]]
+            lv["Prior cash high"][i], lv["Prior cash low"][i], lv["Prior cash close"][i] = np.log([hi, lo, cl])
+        before = sorted(x for x in profiles.get(code, {}) if x < d)[-PROFILE_SESSIONS:]
+        if len(before) == PROFILE_SESSIONS:
+            lo_row = min(profiles[code][x][0] for x in before)
+            hi_row = max(profiles[code][x][0] + len(profiles[code][x][1]) for x in before)
+            tot = np.zeros(hi_row - lo_row)
+            for x in before:
+                r0, counts, _ = profiles[code][x]
+                tot[r0 - lo_row : r0 - lo_row + len(counts)] += counts
+            poc, vah, val = value_area(lo_row, tot)
+            lv["5-day POC"][i], lv["5-day VAH"][i], lv["5-day VAL"][i] = np.log([poc, vah, val])
     logp = np.log(np.array([np.concatenate([[best[d].open], best[d].close]) for d in days]))
     sess = Sessions(
         logp=logp,
@@ -188,6 +280,7 @@ def build(paths: list[str | Path], log=print) -> RealSessions:
         on_low=np.log(np.array([best[d].on_low for d in days])),
         high=np.log(np.array([best[d].high for d in days])),
         low=np.log(np.array([best[d].low for d in days])),
+        levels=lv,
     )
     return RealSessions(sess, days, [best[d].source for d in days],
                         sorted((d, w) for d, w in skipped.items() if d not in best),
@@ -197,10 +290,12 @@ def build(paths: list[str | Path], log=print) -> RealSessions:
 def save(real: RealSessions, path: str | Path) -> None:
     s = real.sessions
     np.savez_compressed(path, logp=s.logp, on_high=s.on_high, on_low=s.on_low, high=s.high, low=s.low,
-                        days=np.array([d.isoformat() for d in real.days]), sources=np.array(real.sources))
+                        days=np.array([d.isoformat() for d in real.days]), sources=np.array(real.sources),
+                        **{"level::" + k: a for k, a in (s.levels or {}).items()})
 
 
 def load(path: str | Path) -> RealSessions:
     z = np.load(path, allow_pickle=False)
-    sess = Sessions(z["logp"], z["on_high"], z["on_low"], high=z["high"], low=z["low"])
+    lv = {k.split("::", 1)[1]: z[k] for k in z.files if k.startswith("level::")}
+    sess = Sessions(z["logp"], z["on_high"], z["on_low"], high=z["high"], low=z["low"], levels=lv or None)
     return RealSessions(sess, [dt.date.fromisoformat(d) for d in z["days"]], list(z["sources"]), [], [])

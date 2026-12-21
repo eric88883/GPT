@@ -167,6 +167,19 @@ def main():
     reliability("Target odds, touch by close, rolling pool", calibration.reliability(pr, orr, nr))
     pr6, or6, _ = empirical.collect_rolling(s, v, paths.fit_profile, TRAIN, window_minutes=60)
     reliability("Target odds, touch within 60 minutes, rolling pool", calibration.reliability(pr6, or6, nr))
+    if s.levels:
+        say("  -- All levels fixed by the open (overnight, prior cash session, 5-day profile of the five completed sessions before) --")
+        known = {k: int(np.isfinite(a[TRAIN:]).sum()) for k, a in s.levels.items()}
+        say("  Scored sessions with each level known: " + ", ".join(f"{k} {n_}" for k, n_ in known.items()))
+        pa, oa, na, nm = empirical.collect_rolling(s, v, paths.fit_profile, TRAIN, all_levels=True)
+        reliability("Touch by close, all levels, rolling pool", calibration.reliability(pa, oa, na))
+        pa6, oa6, _, nm6 = empirical.collect_rolling(s, v, paths.fit_profile, TRAIN, window_minutes=60, all_levels=True)
+        reliability("Touch within 60 minutes, all levels, rolling pool", calibration.reliability(pa6, oa6, na))
+        say("  By level, touch by close (cases; mean stated; came true; Brier):")
+        for k in list(dict.fromkeys(nm)):
+            sel = nm == k
+            say(f"    {k:<17} {int(sel.sum()):5d}   {pa[sel].mean():.3f}   {oa[sel].mean():.3f}   {((pa[sel] - oa[sel]) ** 2).mean():.4f}")
+        say("  Cases from one session are not independent, so these intervals are narrower than they look.")
     for name, pp, oo in (("bell curve", p2, o2), ("empirical", pe, oe), ("rolling pool", pr, orr)):
         hi_bin = pp >= 0.6
         say(f"  Stated 60% or more, {name}: {int(hi_bin.sum())} cases, mean stated {pp[hi_bin].mean():.3f}, came true {oo[hi_bin].mean():.3f}; "

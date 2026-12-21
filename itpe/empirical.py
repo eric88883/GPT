@@ -171,11 +171,19 @@ def evaluate(pool: Pool, sessions, v: np.ndarray) -> Coverage:
     return Coverage(*out)
 
 
-def collect(pool: Pool, sessions, v: np.ndarray, refresh_minutes=(0, 60, 180, 300, 390), window: int | None = None):
-    """Target-odds calibration cases from the empirical baseline (compare calibration.collect)."""
-    preds, outs, used = [], [], 0
+def collect(pool: Pool, sessions, v: np.ndarray, refresh_minutes=(0, 60, 180, 300, 390), window: int | None = None,
+            all_levels: bool = False, with_names: bool = False):
+    """Target-odds calibration cases from the empirical baseline (compare calibration.collect).
+
+    By default the overnight high and low. With `all_levels`, every level the
+    sessions carry. A level counts as already touched once the session's range
+    so far contains it; such cases are left out. `with_names` also returns the
+    level name of each case.
+    """
+    preds, outs, names, used = [], [], [], 0
     r = sessions.minute_returns()
     hi_s, lo_s = sessions.extremes()
+    levels = sessions.all_levels() if all_levels else {"Overnight high": sessions.on_high, "Overnight low": sessions.on_low}
     for d in range(sessions.n):
         if np.isnan(v[d]):
             continue
@@ -185,22 +193,24 @@ def collect(pool: Pool, sessions, v: np.ndarray, refresh_minutes=(0, 60, 180, 30
             end = C.MINUTES if window is None else min(C.MINUTES, m + window)
             if end <= m:
                 continue
-            levels = {}
-            if hi_s[d, : m + 1].max() < sessions.on_high[d]:
-                levels["hi"] = sessions.on_high[d] - p[m]
-            if lo_s[d, : m + 1].min() > sessions.on_low[d]:
-                levels["lo"] = sessions.on_low[d] - p[m]
-            if not levels:
+            top, bottom = hi_s[d, : m + 1].max(), lo_s[d, : m + 1].min()
+            open_levels = [(k, a[d]) for k, a in levels.items() if np.isfinite(a[d]) and not (bottom <= a[d] <= top)]
+            if not open_levels:
                 continue
             _, hi, lo = pool.remaining(m, v[d], r[d, :m], on)
             n = end - m
-            if "hi" in levels:
-                preds.append(float((hi[:, :n].max(axis=1) >= levels["hi"]).mean()))
-                outs.append(hi_s[d, m + 1 : end + 1].max() >= sessions.on_high[d])
-            if "lo" in levels:
-                preds.append(float((lo[:, :n].min(axis=1) <= levels["lo"]).mean()))
-                outs.append(lo_s[d, m + 1 : end + 1].min() <= sessions.on_low[d])
-    return np.array(preds), np.array(outs, dtype=float), used
+            reach_up, reach_dn = hi[:, :n].max(axis=1), lo[:, :n].min(axis=1)
+            fut_hi, fut_lo = hi_s[d, m + 1 : end + 1].max(), lo_s[d, m + 1 : end + 1].min()
+            for name, level in open_levels:
+                if level > top:
+                    preds.append(float((reach_up >= level - p[m]).mean()))
+                    outs.append(fut_hi >= level)
+                else:
+                    preds.append(float((reach_dn <= level - p[m]).mean()))
+                    outs.append(fut_lo <= level)
+                names.append(name)
+    out = (np.array(preds), np.array(outs, dtype=float), used)
+    return out + (np.array(names),) if with_names else out
 
 
 def target_table(pool: Pool, logp_so_far: np.ndarray, v: float, on_range: float, levels: dict[str, float]) -> null.TargetTable:
@@ -234,6 +244,9 @@ def evaluate_rolling(sessions, v, fit_profile, start: int, **kw) -> Coverage:
     return Coverage(*(np.concatenate([getattr(p, k) for p in parts]) for k in ("cover50", "cover90", "crps")))
 
 
-def collect_rolling(sessions, v, fit_profile, start: int, window_minutes: int | None = None, **kw):
-    parts = rolling(sessions, v, fit_profile, start, lambda pool, s, vv: collect(pool, s, vv, window=window_minutes), **kw)
-    return np.concatenate([p[0] for p in parts]), np.concatenate([p[1] for p in parts]), sum(p[2] for p in parts)
+def collect_rolling(sessions, v, fit_profile, start: int, window_minutes: int | None = None, all_levels: bool = False, **kw):
+    """Rolling-pool calibration cases. With `all_levels` a fourth array gives each case's level name."""
+    parts = rolling(sessions, v, fit_profile, start,
+                    lambda pool, s, vv: collect(pool, s, vv, window=window_minutes, all_levels=all_levels, with_names=all_levels), **kw)
+    out = (np.concatenate([p[0] for p in parts]), np.concatenate([p[1] for p in parts]), sum(p[2] for p in parts))
+    return out + (np.concatenate([p[3] for p in parts]),) if all_levels else out

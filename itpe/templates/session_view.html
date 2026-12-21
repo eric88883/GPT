@@ -133,7 +133,7 @@ text { font-family: inherit; }
 
   <div class="card">
     <h2>Targets</h2>
-    <p class="sub">Odds that each level fixed before the open is touched, from the current price and time.</p>
+    <p class="sub">Odds that each level fixed before the open is touched, from the current price and time. Levels are listed from highest to lowest.</p>
     <div class="tablewrap" id="targets"></div>
     <p class="note" id="firstTouch"></p>
   </div>
@@ -222,7 +222,9 @@ function drawMain() {
   const showFuture = $("showFuture").checked;
   const past = cs.path.slice(0, now + 1);
   let lo = Math.min(...past, ...s.b90[0]), hi = Math.max(...past, ...s.b90[1]);
-  for (const t of s.targets) { lo = Math.min(lo, t.price); hi = Math.max(hi, t.price); }
+  // Levels near the action widen the view; far ones are listed in the table only.
+  const span0 = hi - lo;
+  for (const t of s.targets) if (t.price > lo - 0.6 * span0 && t.price < hi + 0.6 * span0) { lo = Math.min(lo, t.price); hi = Math.max(hi, t.price); }
   if (showFuture) { lo = Math.min(lo, ...cs.path); hi = Math.max(hi, ...cs.path); }
   const tr = tradeInputs();
   for (const v of [tr.target, tr.stop]) if (isFinite(v) && v > 0 && Math.abs(v / cs.path[now] - 1) < 0.08) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
@@ -253,10 +255,14 @@ function drawMain() {
   };
   if (fut.length) { band(s.b90[0], s.b90[1], "--band-90"); band(s.b50[0], s.b50[1], "--band-50"); }
 
-  // Target levels
-  for (const t of s.targets) {
+  // Target levels. Labels are skipped where they would sit on top of one another;
+  // every level is still in the Targets table.
+  let lastLabelY = -1e9;
+  for (const t of s.targets.slice().sort((a, b) => b.price - a.price)) {
+    if (t.price < lo || t.price > hi) continue;
     el("line", { x1: m.l, x2: W - m.r, y1: y(t.price), y2: y(t.price), stroke: css("--neutral"), "stroke-width": 1.5, "stroke-dasharray": "6 4" }, svg);
-    if (!narrow) {
+    if (!narrow && y(t.price) - lastLabelY >= 28) {
+      lastLabelY = y(t.price);
       el("text", { x: W - m.r + 6, y: y(t.price) - 2, "font-size": 11.5, fill: css("--text-primary") }, svg, t.name);
       el("text", { x: W - m.r + 6, y: y(t.price) + 12, "font-size": 11, fill: sec }, svg, t.touched ? "touched " + t.touched : pct(t.pclose) + " by close");
     }
@@ -331,7 +337,7 @@ function drawTargets() {
   const s = DATA.cases[state.c].snaps[state.b];
   let h = `<table><thead><tr><th>Level</th><th>Price</th><th>Distance</th><th>Next 60 min</th><th>By 13:00</th><th>By 14:00</th><th>Typical arrival</th></tr></thead><tbody>`;
   const nowP = DATA.cases[state.c].path[s.minute];
-  for (const t of s.targets) {
+  for (const t of s.targets.slice().sort((a, b) => b.price - a.price)) {
     const d = t.price - nowP;
     if (t.touched) h += `<tr><td>${t.name}</td><td>${fmt(t.price)}</td><td colspan="5" style="text-align:left;color:var(--text-secondary)">touched at ${t.touched}</td></tr>`;
     else h += `<tr><td>${t.name}</td><td>${fmt(t.price)}</td><td>${d > 0 ? "+" : ""}${fmt(d)}</td><td>${pct(t.p60)}</td><td>${t.pcash === null ? "passed" : pct(t.pcash)}</td><td>${pct(t.pclose)}</td><td>${t.arrival || "n/a"}</td></tr>`;

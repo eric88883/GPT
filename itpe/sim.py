@@ -31,6 +31,13 @@ class Sessions:
     true_vol: np.ndarray | None = None  # (n,) simulation truth, never used by models
     high: np.ndarray | None = None      # (n, MINUTES) one-minute highs, real data only
     low: np.ndarray | None = None       # (n, MINUTES) one-minute lows, real data only
+    levels: dict | None = None          # name -> (n,) log price of further fixed levels; NaN where unknown
+
+    def all_levels(self) -> dict:
+        """Every level fixed by the open: the overnight high and low, then any others."""
+        out = {"Overnight high": self.on_high, "Overnight low": self.on_low}
+        out.update(self.levels or {})
+        return out
 
     def extremes(self) -> tuple[np.ndarray, np.ndarray]:
         """Running-touch series, shape (n, MINUTES + 1): column 0 is the open.
@@ -59,7 +66,8 @@ class Sessions:
         tv = None if self.true_vol is None else self.true_vol[s]
         hi = None if self.high is None else self.high[s]
         lo = None if self.low is None else self.low[s]
-        return Sessions(self.logp[s], self.on_high[s], self.on_low[s], tv, hi, lo)
+        lv = None if self.levels is None else {k: a[s] for k, a in self.levels.items()}
+        return Sessions(self.logp[s], self.on_high[s], self.on_low[s], tv, hi, lo, lv)
 
 
 def true_profile() -> np.ndarray:
