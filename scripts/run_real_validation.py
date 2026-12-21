@@ -18,7 +18,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from itpe import abstain, calibration, config as C, diagnostics as D, paths, scoring, shape, sierra, viz, wavelet  # noqa: E402
+from itpe import abstain, calibration, config as C, diagnostics as D, empirical, paths, scoring, shape, sierra, viz, wavelet  # noqa: E402
 
 TRAIN = 250
 BLOCK = 125  # out-of-sample block for the "holds across periods" test: about half a year
@@ -128,6 +128,32 @@ def main():
     reliability("Touch within 60 minutes, with the overnight range", calibration.reliability(p3, o3, n))
     base = float(o.mean())
     say(f"  For reference: a fixed guess of {base:.2f} for every case would score Brier {float(((base - o) ** 2).mean()):.4f}")
+
+    say("\n== Fat-tail fix: empirical baseline (history rescaled to today, each session used in both directions) ==")
+    pool = empirical.fit(s.slice(0, TRAIN), v[:TRAIN], w)
+    say(f"  Pool: {pool.n} sessions from the fitting span, {2 * pool.n} remaining paths per forecast")
+    say(f"  Share of an activity gap carried forward: overnight range {pool.beta_on:.2f}; intraday at 07:00 {pool.beta[2]:.2f}, 09:00 {pool.beta[10]:.2f}, 11:30 {pool.beta[20]:.2f}, 13:30 {pool.beta[28]:.2f}")
+    cov = empirical.evaluate(pool, oos, v[TRAIN:])
+    base = scoring.evaluate(oos, v[TRAIN:], w, err, shape.null_model())
+    e50, e90, g50, g90 = cov.cover50.mean(axis=0), cov.cover90.mean(axis=0), base.cover50.mean(axis=0), base.cover90.mean(axis=0)
+    say(f"  50% band coverage across the 30 update times:  bell curve {g50.min():.3f} to {g50.max():.3f} (mean {g50.mean():.3f});  empirical {e50.min():.3f} to {e50.max():.3f} (mean {e50.mean():.3f})")
+    say(f"  90% band coverage across the 30 update times:  bell curve {g90.min():.3f} to {g90.max():.3f} (mean {g90.mean():.3f});  empirical {e90.min():.3f} to {e90.max():.3f} (mean {e90.mean():.3f})")
+    say("  50% band by update time, empirical: " + " ".join(f"{x:.2f}" for x in e50))
+    say("  90% band by update time, empirical: " + " ".join(f"{x:.2f}" for x in e90))
+    sk = scoring.skill(cov.crps, base.crps_null)
+    say(f"  Path forecast score, empirical against bell curve: {100 * (1 - cov.crps.mean() / base.crps_null.mean()):+.2f}% overall; "
+        f"better with a 95% interval above zero at {int(sk.significant.sum())} of {C.BUCKETS} update times")
+    worst50, worst90 = float(np.abs(e50 - 0.5).max()), float(np.abs(e90 - 0.9).max())
+    say(f"  Tier A band test (within 3 points at every update time): 50% band worst gap {100 * worst50:.1f} points, 90% band worst gap {100 * worst90:.1f} points: "
+        + ("PASS" if max(worst50, worst90) < 0.03 else "not met"))
+    pe, oe, ne = empirical.collect(pool, oos, v[TRAIN:])
+    reliability("Target odds, touch by close, empirical baseline", calibration.reliability(pe, oe, ne))
+    pe6, oe6, _ = empirical.collect(pool, oos, v[TRAIN:], window=60)
+    reliability("Target odds, touch within 60 minutes, empirical baseline", calibration.reliability(pe6, oe6, ne))
+    for name, pp, oo in (("bell curve", p2, o2), ("empirical", pe, oe)):
+        hi_bin = pp >= 0.6
+        say(f"  Stated 60% or more, {name}: {int(hi_bin.sum())} cases, mean stated {pp[hi_bin].mean():.3f}, came true {oo[hi_bin].mean():.3f}; "
+            f"all cases: mean stated {pp.mean():.3f}, came true {oo.mean():.3f}")
 
     say("\n== Slow-to-fast link (14.4 part 3) ==")
     cs = wavelet.cross_scale(s.bucket_returns()[ok], x)

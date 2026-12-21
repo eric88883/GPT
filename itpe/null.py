@@ -87,19 +87,24 @@ def target_table(
     paths: np.ndarray,
     minute_now: int,
     levels: dict[str, float],
+    highs: np.ndarray | None = None,
+    lows: np.ndarray | None = None,
 ) -> TargetTable:
-    """Build the target table from simulated remaining paths.
+    """Build the target table from remaining paths.
 
     `levels` maps a name to its distance from the current price (log units),
-    untouched levels only.
+    untouched levels only. Where one-minute `highs` and `lows` of the same
+    paths are given, touches are read from those; otherwise from the closes.
     """
+    highs = paths if highs is None else highs
+    lows = paths if lows is None else lows
     n_sims, rem = paths.shape
     bucket_ends = [m for m in range(C.BUCKET_MINUTES, C.MINUTES + 1, C.BUCKET_MINUTES) if m > minute_now]
     end_idx = [m - minute_now - 1 for m in bucket_ends]
     first = {}
     rows = []
     for name, dist in levels.items():
-        hit = paths >= dist if dist > 0 else paths <= dist
+        hit = highs >= dist if dist > 0 else lows <= dist
         any_hit = hit.any(axis=1)
         t = np.where(any_hit, hit.argmax(axis=1), rem)  # index of first touch
         first[name] = t
