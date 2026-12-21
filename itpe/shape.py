@@ -93,6 +93,15 @@ def null_model() -> ShapeModel:
     return ShapeModel(0.0, 0.0, z, np.eye(C.BUCKETS), np.zeros((0, C.BUCKETS)), np.zeros(0), {})
 
 
+def descriptive_basis(u: np.ndarray, n_components: int = 4) -> tuple[np.ndarray, np.ndarray]:
+    """The descriptive session shapes and the share of path variation each explains."""
+    u = u[~np.isnan(u).any(axis=1)]
+    paths = np.cumsum(u, axis=1)
+    _, s, vt = np.linalg.svd(paths - paths.mean(axis=0), full_matrices=False)
+    basis = vt[:n_components]
+    return basis * np.sign(basis[:, -1])[:, None], (s**2 / (s**2).sum())[:n_components]
+
+
 def fit(u: np.ndarray, k2: float, n_components: int = 4, folds: int = 5) -> ShapeModel:
     """Fit on standardized returns from the training span (rows with NaN dropped).
 

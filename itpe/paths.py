@@ -32,6 +32,15 @@ def vol_forecast(rv: np.ndarray, halflife: float = 10.0, warmup: int = 20) -> np
     return out
 
 
+def vol_forecast_next(rv: np.ndarray, halflife: float = 10.0) -> float:
+    """The forecast V for the session after the last one in `rv` (same rule as `vol_forecast`)."""
+    alpha = 1 - 0.5 ** (1 / halflife)
+    ew = np.log(rv[0])
+    for x in rv[1:]:
+        ew = (1 - alpha) * ew + alpha * np.log(x)
+    return float(np.exp(ew))
+
+
 def fit_profile(sessions, smooth: int = 5) -> np.ndarray:
     """Variance weight by minute, summing to 1, from a training span."""
     r = sessions.minute_returns()

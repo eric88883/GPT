@@ -198,6 +198,8 @@ def main():
         TRAIN, banner="Real NQ data.", kind="real NQ", session_index=last, day_label=str(days[last]),
         block=BLOCK, block_name=f"blocks of {BLOCK} sessions")
     say(f"  {viz.write_html([case], ROOT / 'reports' / 'session_view_nq.html')}")
+    import json
+    (ROOT / "data" / "validation_nq.json").write_text(json.dumps(case["validation"]))
     dcase = viz.diagnostic_case_from_sessions(
         s, "NQ", f"Real NQ data from your Sierra files, the 120 sessions to {days[last]}.", train=0, banner="Real NQ data.")
     say(f"  {viz.write_diagnostics_html([dcase], ROOT / 'reports' / 'diagnostics_nq.html')}")

@@ -93,7 +93,7 @@ text { font-family: inherit; }
 <body>
 <div class="viz-root"><div class="wrap">
   <h1>Session view</h1>
-  <p class="sub">Intraday Trajectory Probability Engine. Times are Pacific. Session 06:30 to 14:00, updated every 15 minutes.</p>
+  <p class="sub" id="pageSub">Intraday Trajectory Probability Engine. Times are Pacific. Session 06:30 to 14:00, updated every 15 minutes.</p>
   <div class="banner" id="banner"></div>
 
   <div class="card controls">
@@ -144,7 +144,7 @@ text { font-family: inherit; }
     <div class="shapes" id="shapes"></div>
   </div>
 
-  <div class="card">
+  <div class="card" id="trustCard">
     <h2>How far to trust this</h2>
     <p class="sub" id="valSub"></p>
     <div class="grid2">
@@ -218,7 +218,7 @@ function drawMain() {
   const [svg, W] = freshSvg(host, narrow ? 300 : 380);
   const H = narrow ? 300 : 380, m = { l: 58, r: narrow ? 12 : 96, t: 12, b: 30 };
   const now = s.minute, BM = DATA.bucket_minutes, M = DATA.minutes;
-  const fut = s.expected.map((_, i) => (state.b + 1 + i) * BM);
+  const fut = s.fut || s.expected.map((_, i) => (state.b + 1 + i) * BM);
   const showFuture = $("showFuture").checked;
   const past = cs.path.slice(0, now + 1);
   let lo = Math.min(...past, ...s.b90[0]), hi = Math.max(...past, ...s.b90[1]);
@@ -302,7 +302,7 @@ function drawMain() {
     let html, cx;
     if (min <= now) { cx = x(min); html = `<b>${clockOf(min)}</b><br>Price ${fmt(cs.path[min])}`; }
     else {
-      const i = Math.max(0, Math.min(fut.length - 1, Math.round(min / BM) - state.b - 1));
+      const i = fut.reduce((best, f, k) => Math.abs(f - min) < Math.abs(fut[best] - min) ? k : best, 0);
       cx = x(fut[i]);
       html = `<b>${clockOf(fut[i])}</b> forecast<br>Expected ${fmt(s.expected[i])}<br>50% band ${fmt(s.b50[0][i])} to ${fmt(s.b50[1][i])}<br>90% band ${fmt(s.b90[0][i])} to ${fmt(s.b90[1][i])}`;
       if (showFuture) html += `<br>Actual ${fmt(cs.path[fut[i]])}`;
@@ -355,7 +355,7 @@ function drawShapes() {
     const d = document.createElement("div"); d.className = "shape";
     const w = 170, h = 52, n = sh.length, mx = Math.max(...sh.map(Math.abs));
     const pts = sh.map((v, j) => [4 + (w - 8) * j / (n - 1), h / 2 - (h / 2 - 5) * v / mx]);
-    const cut = 4 + (w - 8) * Math.max(0, state.b - 1) / (n - 1);
+    const cut = 4 + (w - 8) * Math.max(0, Math.floor(s.minute / DATA.bucket_minutes) - 1) / (n - 1);
     d.innerHTML = `<div class="nm">${cs.shape_names[i]} <span class="pill">${Math.round(cs.shape_share[i] * 100)}% of variation</span></div>
       <svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img" aria-label="${cs.shape_names[i]} shape">
         <line x1="4" x2="${w - 4}" y1="${h / 2}" y2="${h / 2}" stroke="${css("--grid")}"/>
@@ -401,6 +401,8 @@ function smallChart(hostId, series, opts) {
 
 function drawValidation() {
   const v = DATA.cases[state.c].validation;
+  $("trustCard").style.display = v ? "" : "none";
+  if (!v) return;
   const sLo = Math.min(-1, Math.floor(Math.min(...v.skill_lo))), sHi = Math.max(1, Math.ceil(Math.max(...v.skill_hi)));
   smallChart("skillChart", [{ name: "Skill", v: v.skill, lo: v.skill_lo, hi: v.skill_hi, color: "--series-1" }],
     { lo: sLo, hi: sHi, ticks: niceTicks(sLo, sHi, 4), refs: [0], fmt: (x) => (x > 0 ? "+" : "") + x.toFixed(2).replace(/\.?0+$/, "") + "%" });
@@ -474,6 +476,7 @@ function drawTrade() {
 }
 
 function drawCalib() {
+  if (!DATA.cases[state.c].validation) return;
   const c = DATA.cases[state.c].validation.calib, host = $("calibChart");
   const [svg, W] = freshSvg(host, 240), H = 240, m = { l: 44, r: 14, t: 10, b: 38 };
   const x = (v) => m.l + (W - m.l - m.r) * v, y = (v) => m.t + (H - m.t - m.b) * (1 - v), sec = css("--text-secondary");
@@ -501,10 +504,36 @@ function drawCalib() {
 }
 
 function render() {
-  const cs = DATA.cases[state.c], s = cs.snaps[state.b];
+  const cs = DATA.cases[state.c];
+  $("slider").max = cs.snaps.length - 1;
+  state.b = Math.max(0, Math.min(cs.snaps.length - 1, state.b));
+  const s = cs.snaps[state.b];
   $("banner").innerHTML = `<b>${cs.banner || "Simulated data, not NQ."}</b> ${cs.note}`;
   $("clock").textContent = s.clock; $("slider").value = state.b;
+  if (DATA.live) $("pageSub").textContent = `Intraday Trajectory Probability Engine. Times are Pacific. Session 06:30 to 14:00. Live: the latest moment updates every ${DATA.live.refresh_seconds} seconds; the slider steps back through today's 15-minute marks.`;
   drawTrade(); drawTiles(); drawMain(); drawTargets(); drawShapes(); drawValidation(); drawCalib();
+}
+
+// Live mode: the page is rewritten on disk every few seconds and reloads itself. What the
+// user typed and where the slider sits are kept across reloads. While the slider is at the
+// latest moment the page follows time; moved back, it stays put so an earlier moment can be read.
+function setupLive(lastSnap) {
+  let saved = {};
+  try { saved = JSON.parse(sessionStorage.getItem("itpe-live") || "{}"); } catch (e) {}
+  const follow = saved.follow !== false || saved.day !== DATA.cases[0].day;
+  state.b = follow ? lastSnap : Math.min(saved.b || 0, lastSnap);
+  if (saved.day === DATA.cases[0].day && saved.edited) {
+    trade.edited = true; $("tTarget").value = saved.target; $("tStop").value = saved.stop;
+  }
+  if (saved.limit) $("tLimit").value = saved.limit;
+  if (saved.route === false) $("showRoute").checked = false;
+  $("showFuture").parentElement.style.display = "none";
+  const keep = () => sessionStorage.setItem("itpe-live", JSON.stringify({
+    day: DATA.cases[0].day, follow: state.b >= DATA.cases[0].snaps.length - 1, b: state.b, edited: trade.edited,
+    target: $("tTarget").value, stop: $("tStop").value, limit: $("tLimit").value, route: $("showRoute").checked }));
+  window.addEventListener("beforeunload", keep);
+  setInterval(() => { if (document.activeElement && ["INPUT", "SELECT"].includes(document.activeElement.tagName) && document.activeElement.type !== "range" && document.activeElement.type !== "checkbox") return; keep(); location.reload(); },
+    1000 * DATA.live.refresh_seconds);
 }
 
 function init() {
@@ -514,17 +543,19 @@ function init() {
     $("caseSeg").appendChild(b);
   });
   const sync = () => [...$("caseSeg").children].forEach((b, i) => b.setAttribute("aria-pressed", i === state.c));
-  $("slider").max = DATA.buckets - 1;
+  const lastSnap = DATA.cases[0].snaps.length - 1;
+  state.b = Math.min(12, lastSnap);
+  if (DATA.live) setupLive(lastSnap);
   $("slider").addEventListener("input", (e) => { state.b = +e.target.value; render(); });
   $("prev").addEventListener("click", () => { state.b = Math.max(0, state.b - 1); render(); });
-  $("next").addEventListener("click", () => { state.b = Math.min(DATA.buckets - 1, state.b + 1); render(); });
+  $("next").addEventListener("click", () => { state.b = state.b + 1; render(); });
   $("showFuture").addEventListener("change", render); $("showRoute").addEventListener("change", render);
   for (const id of ["tTarget", "tStop"]) $(id).addEventListener("input", () => { trade.edited = true; render(); });
   $("tLimit").addEventListener("change", render);
   $("tReset").addEventListener("click", () => { trade.edited = false; render(); });
   $("mainLegend").innerHTML = `<span><i class="sw line"></i>Price so far</span><span><i class="sw dash"></i>Expected path</span>
     <span><i class="sw" style="background:var(--band-50)"></i>50% band</span><span><i class="sw" style="background:var(--band-90)"></i>90% band</span>
-    <span><i class="sw lvl"></i>Target level</span><span><i class="sw route"></i>Route if the nearest target is reached (shown when the odds are 5% or more)</span><span><i class="sw ghost"></i>What happened next</span>`;
+    <span><i class="sw lvl"></i>Target level</span><span><i class="sw route"></i>Route if the nearest target is reached (shown when the odds are 5% or more)</span>` + (DATA.live ? "" : `<span><i class="sw ghost"></i>What happened next</span>`);
   let t; window.addEventListener("resize", () => { clearTimeout(t); t = setTimeout(render, 120); });
   sync(); render();
 }

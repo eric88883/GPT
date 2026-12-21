@@ -108,19 +108,43 @@ class MinuteBars:
     cash: dict = field(default_factory=dict)       # date -> (high, low, close) of the 06:30 to 13:00 cash session
 
 
-def read_minute_bars(path: str | Path) -> MinuteBars | None:
+def read_minute_bars(path: str | Path, since_minute: int | None = None, until_us: int | None = None) -> MinuteBars | None:
+    """One-minute bars from a .scid file.
+
+    `since_minute` reads only the records from that minute on (minutes since
+    the epoch, UTC), found by bisection so a large file is not read whole.
+    `until_us` drops records after that time (microseconds since the epoch),
+    which lets a past moment be replayed.
+    """
     path = Path(path)
     size = path.stat().st_size
     with open(path, "rb") as fh:
         head = fh.read(56)
-    if size < 56 + 40 or head[:4] != b"SCID":
+        if size < 56 + 40 or head[:4] != b"SCID":
+            return None
+        header_size = int.from_bytes(head[4:8], "little")
+        record_size = int.from_bytes(head[8:12], "little")
+        if record_size != RECORD.itemsize:
+            return None
+        n = (size - header_size) // record_size
+        first = 0
+        if since_minute is not None:
+            target, lo, hi = since_minute * US_PER_MIN, 0, n
+            while lo < hi:
+                mid = (lo + hi) // 2
+                fh.seek(header_size + mid * record_size)
+                if int.from_bytes(fh.read(8), "little", signed=True) < target:
+                    lo = mid + 1
+                else:
+                    hi = mid
+            first = lo
+    if first >= n:
         return None
-    header_size = int.from_bytes(head[4:8], "little")
-    record_size = int.from_bytes(head[8:12], "little")
-    if record_size != RECORD.itemsize:
-        return None
-    n = (size - header_size) // record_size
-    rec = np.memmap(path, dtype=RECORD, mode="r", offset=header_size, shape=(n,))
+    rec = np.memmap(path, dtype=RECORD, mode="r", offset=header_size + first * record_size, shape=(n - first,))
+    if until_us is not None:
+        rec = rec[: int(np.searchsorted(np.asarray(rec["t"]), until_us, side="right"))]
+        if len(rec) == 0:
+            return None
     price = np.asarray(rec["c"], dtype=np.float64)
     t = np.asarray(rec["t"])
     vol = np.asarray(rec["v"], dtype=np.float64)
@@ -221,6 +245,35 @@ class RealSessions:
     sources: list[str]
     skipped: list[tuple[dt.date, str]]
     files: list[tuple[str, int, float]]   # name, sessions supplied, price scale
+    profiles: dict | None = None          # contract -> date -> (first row, volume by price, total); not saved
+    cash: dict | None = None              # contract -> date -> (high, low, close); not saved
+
+
+def levels_for(profiles: dict, cash: dict, code: str, day: dt.date) -> dict[str, float]:
+    """Log prices of the levels fixed before `day`, from earlier sessions in contract `code`.
+
+    Levels that cannot be formed (no prior cash session, or fewer than five
+    completed sessions in this contract) are NaN.
+    """
+    out = {k: np.nan for k in LEVEL_NAMES}
+    before_cash = sorted(x for x in cash.get(code, {}) if x < day)
+    if before_cash:
+        hi, lo, cl = cash[code][before_cash[-1]]
+        out["Prior cash high"], out["Prior cash low"], out["Prior cash close"] = (float(x) for x in np.log([hi, lo, cl]))
+    before = sorted(x for x in profiles.get(code, {}) if x < day)[-PROFILE_SESSIONS:]
+    if len(before) == PROFILE_SESSIONS:
+        lo_row = min(profiles[code][x][0] for x in before)
+        hi_row = max(profiles[code][x][0] + len(profiles[code][x][1]) for x in before)
+        tot = np.zeros(hi_row - lo_row)
+        for x in before:
+            r0, counts, _ = profiles[code][x]
+            tot[r0 - lo_row : r0 - lo_row + len(counts)] += counts
+        poc, vah, val = value_area(lo_row, tot)
+        out["5-day POC"], out["5-day VAH"], out["5-day VAL"] = (float(x) for x in np.log([poc, vah, val]))
+    return out
+
+
+LEVEL_NAMES = ["Prior cash high", "Prior cash low", "Prior cash close", "5-day POC", "5-day VAH", "5-day VAL"]
 
 
 def build(paths: list[str | Path], log=print) -> RealSessions:
@@ -255,24 +308,10 @@ def build(paths: list[str | Path], log=print) -> RealSessions:
         used[best[d].source] = used.get(best[d].source, 0) + 1
     # Levels fixed by the open, from sessions before today in the same contract, so that
     # prices are never mixed across a roll.
-    names = ["Prior cash high", "Prior cash low", "Prior cash close", "5-day POC", "5-day VAH", "5-day VAL"]
-    lv = {k: np.full(len(days), np.nan) for k in names}
+    lv = {k: np.full(len(days), np.nan) for k in LEVEL_NAMES}
     for i, d in enumerate(days):
-        code = contract_code(best[d].source)
-        before_cash = sorted(x for x in cash.get(code, {}) if x < d)
-        if before_cash:
-            hi, lo, cl = cash[code][before_cash[-1]]
-            lv["Prior cash high"][i], lv["Prior cash low"][i], lv["Prior cash close"][i] = np.log([hi, lo, cl])
-        before = sorted(x for x in profiles.get(code, {}) if x < d)[-PROFILE_SESSIONS:]
-        if len(before) == PROFILE_SESSIONS:
-            lo_row = min(profiles[code][x][0] for x in before)
-            hi_row = max(profiles[code][x][0] + len(profiles[code][x][1]) for x in before)
-            tot = np.zeros(hi_row - lo_row)
-            for x in before:
-                r0, counts, _ = profiles[code][x]
-                tot[r0 - lo_row : r0 - lo_row + len(counts)] += counts
-            poc, vah, val = value_area(lo_row, tot)
-            lv["5-day POC"][i], lv["5-day VAH"][i], lv["5-day VAL"][i] = np.log([poc, vah, val])
+        for k, x in levels_for(profiles, cash, contract_code(best[d].source), d).items():
+            lv[k][i] = x
     logp = np.log(np.array([np.concatenate([[best[d].open], best[d].close]) for d in days]))
     sess = Sessions(
         logp=logp,
@@ -284,7 +323,7 @@ def build(paths: list[str | Path], log=print) -> RealSessions:
     )
     return RealSessions(sess, days, [best[d].source for d in days],
                         sorted((d, w) for d, w in skipped.items() if d not in best),
-                        sorted((k, v, 0.0) for k, v in used.items()))
+                        sorted((k, v, 0.0) for k, v in used.items()), profiles, cash)
 
 
 def save(real: RealSessions, path: str | Path) -> None:
