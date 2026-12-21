@@ -120,7 +120,7 @@ text { font-family: inherit; }
 
   <div class="card" id="tradeCard">
     <h2>Check a trade: target and stop</h2>
-    <p class="sub">Enter a target and a stop on opposite sides of the current price. The odds assume no edge in direction: they come only from distance, time left, and how volatile the session is running. They are the bar your own read has to beat.</p>
+    <p class="sub">Enter a target and a stop on opposite sides of the current price. The odds assume no edge in direction: they come only from distance, time left, how volatile the session is running, and how NQ has actually moved from this time of day in recent sessions. They are the bar your own read has to beat.</p>
     <div class="trade">
       <label>Target price <input type="number" id="tTarget" step="0.25" inputmode="decimal"></label>
       <label>Stop price <input type="number" id="tStop" step="0.25" inputmode="decimal"></label>
@@ -410,8 +410,8 @@ function drawValidation() {
 }
 
 // --- Target and stop check ---------------------------------------------------
-// Runs the random-walk baseline in the page: same volatility profile, same
-// session volatility scale and in-session volatility update as the engine.
+// Runs the empirical baseline in the page: the same pool of past sessions and
+// the same rescaling to today as the engine.
 const trade = { target: NaN, stop: NaN, edited: false };
 function tradeInputs() { return { target: parseFloat($("tTarget").value), stop: parseFloat($("tStop").value) }; }
 function exampleTrade() {
@@ -421,36 +421,26 @@ function exampleTrade() {
   const stop = Math.round((p - (target - p) / 2) * 4) / 4;
   $("tTarget").value = target.toFixed(2); $("tStop").value = stop.toFixed(2);
 }
-function mulberry(seed) {
-  let a = seed >>> 0;
-  return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
-}
-function tradeOdds(cs, s, target, stop, endMinute, nSims = 8000, seed = 12345) {
+function tradeOdds(cs, s, target, stop, endMinute) {
+  // Every past session in the pool, rescaled to today and used in both directions.
   const now = s.minute, p0 = cs.path[now], dT = Math.log(target / p0), dS = Math.log(stop / p0), long = dT > 0;
-  const n = endMinute - now, sig = new Float64Array(n);
-  for (let i = 0; i < n; i++) sig[i] = cs.v * Math.sqrt(cs.profile[now + i]);
-  const u = mulberry(seed);
-  let spare = null;
-  const gauss = () => {
-    if (spare !== null) { const g = spare; spare = null; return g; }
-    let a = 0; while (a === 0) a = u();
-    const r = Math.sqrt(-2 * Math.log(a)), th = 2 * Math.PI * u();
-    spare = r * Math.sin(th); return r * Math.cos(th);
-  };
-  let nT = 0, nS = 0, sumNeither = 0; const arrivals = [];
-  for (let k = 0; k < nSims; k++) {
-    const mult = Math.exp(s.mult[0] + s.mult[1] * gauss());
-    let x = 0, done = false;
-    for (let i = 0; i < n; i++) {
-      x += mult * sig[i] * gauss();
-      if (long ? x >= dT : x <= dT) { nT++; arrivals.push(now + i + 1); done = true; break; }
-      if (long ? x <= dS : x >= dS) { nS++; done = true; break; }
+  const n = endMinute - now;
+  let nT = 0, nS = 0, sumNeither = 0, total = 0; const arrivals = [];
+  for (let j = 0; j < cs.pool.length; j++) {
+    const row = cs.pool[j], sc = s.scale[j] * 1e-6;
+    for (const sign of [1, -1]) {
+      let x = 0, done = false; total++;
+      for (let i = 0; i < n; i++) {
+        x += sign * sc * row[now + i];
+        if (long ? x >= dT : x <= dT) { nT++; arrivals.push(now + i + 1); done = true; break; }
+        if (long ? x <= dS : x >= dS) { nS++; done = true; break; }
+      }
+      if (!done) sumNeither += p0 * (Math.exp(x) - 1) * (long ? 1 : -1);
     }
-    if (!done) sumNeither += p0 * (Math.exp(x) - 1) * (long ? 1 : -1);
   }
   arrivals.sort((a, b) => a - b);
-  const nN = nSims - nT - nS;
-  return { pTarget: nT / nSims, pStop: nS / nSims, pNeither: nN / nSims,
+  const nN = total - nT - nS;
+  return { pTarget: nT / total, pStop: nS / total, pNeither: nN / total, paths: total,
     arrival: arrivals.length ? arrivals[Math.floor(arrivals.length / 2)] : null, neitherPnl: nN ? sumNeither / nN : 0 };
 }
 window.tradeOdds = tradeOdds;
@@ -473,8 +463,8 @@ function drawTrade() {
     + tile("Reward to risk", (reward / risk).toFixed(2) + " to 1", `${fmt(reward)} points of reward`);
   const ev = o.pTarget * reward - o.pStop * risk + o.pNeither * o.neitherPnl;
   note.textContent = `${target > p ? "Long" : "Short"} from ${fmt(p)} at ${s.clock}. With no edge, the expected result of this trade is about zero before costs `
-    + `(this run: ${ev >= 0 ? "+" : ""}${fmt(ev)} points, which is simulation noise). So ${pct(o.pTarget)} is the bar: the trade only pays if your read makes the target come first more often than that. `
-    + `These odds ignore any lean shown in the Direction tile. Based on 8,000 simulated paths; figures can move by about a point between runs.`;
+    + `(here ${ev >= 0 ? "+" : ""}${fmt(ev)} points). So ${pct(o.pTarget)} is the bar: the trade only pays if your read makes the target come first more often than that. `
+    + `These odds ignore any lean shown in the Direction tile. Based on the last ${o.paths / 2} sessions rescaled to today, each used in both directions; touches are checked on one-minute closes.`;
 }
 
 function drawCalib() {

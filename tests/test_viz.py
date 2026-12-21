@@ -55,15 +55,21 @@ def test_html_is_self_contained(case, tmp_path):
 
 def test_calibration_data_is_present(case):
     c = case["validation"]["calib"]
-    assert c["source"] == "baseline formula" and len(c["bins"]) >= 5
+    assert c["source"] == "empirical baseline" and len(c["bins"]) >= 5
     assert all(0 <= b["stated"] <= 1 and 0 <= b["true"] <= 1 and b["n"] >= 50 for b in c["bins"])
     assert c["max_gap"] < 8
 
 
 def test_inputs_for_the_in_page_trade_check(case):
-    # The page runs the baseline itself for a user's target and stop, from these inputs.
-    assert len(case["profile"]) == C.MINUTES and sum(case["profile"]) == pytest.approx(1.0, abs=1e-3)
-    assert 0 < case["v"] < 0.1
-    assert all(len(s["mult"]) == 2 and s["mult"][1] > 0 for s in case["snaps"])
-    sds = [s["mult"][1] for s in case["snaps"]]
-    assert sds[-1] < sds[0]  # the volatility estimate tightens as the session goes on
+    # The page runs the empirical baseline itself for a user's target and stop, from these inputs.
+    pool = case["pool"]
+    assert 100 <= len(pool) <= 200 and all(len(row) == C.MINUTES for row in pool)
+    assert all(len(s["scale"]) == len(pool) and min(s["scale"]) > 0 for s in case["snaps"])
+
+
+def test_random_walk_page_uses_the_empirical_baseline(case):
+    assert case["validation"]["baseline"] == "history" and case["validation"]["calib"]["source"] == "empirical baseline"
+    for snap in case["snaps"][:-1]:
+        mid = (snap["b50"][0][-1] + snap["b50"][1][-1]) / 2
+        assert abs(snap["expected"][-1] - mid) < 0.6 * (snap["b50"][1][-1] - snap["b50"][0][-1])
+        assert snap["p_now"] == pytest.approx(0.5, abs=0.01)   # no directional view, by construction

@@ -150,7 +150,24 @@ def main():
     reliability("Target odds, touch by close, empirical baseline", calibration.reliability(pe, oe, ne))
     pe6, oe6, _ = empirical.collect(pool, oos, v[TRAIN:], window=60)
     reliability("Target odds, touch within 60 minutes, empirical baseline", calibration.reliability(pe6, oe6, ne))
-    for name, pp, oo in (("bell curve", p2, o2), ("empirical", pe, oe)):
+    say("  -- As used live: pool of the most recent 200 sessions, rebuilt every 20 --")
+    rc = empirical.evaluate_rolling(s, v, paths.fit_profile, TRAIN)
+    r50, r90 = rc.cover50.mean(axis=0), rc.cover90.mean(axis=0)
+    rng = np.random.default_rng(0)
+    idx = rng.integers(0, rc.cover50.shape[0], size=(2000, rc.cover50.shape[0]))
+    ci50 = np.percentile(rc.cover50.mean(axis=1)[idx].mean(axis=1), [2.5, 97.5])
+    ci90 = np.percentile(rc.cover90.mean(axis=1)[idx].mean(axis=1), [2.5, 97.5])
+    lo_b, hi_b = np.percentile(rc.cover50[idx].mean(axis=1), [2.5, 97.5], axis=0)
+    say(f"  50% band: mean {r50.mean():.3f} (95% interval {ci50[0]:.3f} to {ci50[1]:.3f}); by update time {r50.min():.3f} to {r50.max():.3f}; "
+        f"0.50 outside the interval at {int(((lo_b > 0.5) | (hi_b < 0.5)).sum())} of {C.BUCKETS} update times")
+    say(f"  90% band: mean {r90.mean():.3f} (95% interval {ci90[0]:.3f} to {ci90[1]:.3f}); by update time {r90.min():.3f} to {r90.max():.3f}")
+    say(f"  Typical sampling error at one update time: about {100 * float(((hi_b - lo_b) / 4).mean()):.1f} points, so the 3-point test cannot be decided at this sample size")
+    say(f"  Path forecast score against bell curve: {100 * (1 - rc.crps.mean() / base.crps_null.mean()):+.2f}%")
+    pr, orr, nr = empirical.collect_rolling(s, v, paths.fit_profile, TRAIN)
+    reliability("Target odds, touch by close, rolling pool", calibration.reliability(pr, orr, nr))
+    pr6, or6, _ = empirical.collect_rolling(s, v, paths.fit_profile, TRAIN, window_minutes=60)
+    reliability("Target odds, touch within 60 minutes, rolling pool", calibration.reliability(pr6, or6, nr))
+    for name, pp, oo in (("bell curve", p2, o2), ("empirical", pe, oe), ("rolling pool", pr, orr)):
         hi_bin = pp >= 0.6
         say(f"  Stated 60% or more, {name}: {int(hi_bin.sum())} cases, mean stated {pp[hi_bin].mean():.3f}, came true {oo[hi_bin].mean():.3f}; "
             f"all cases: mean stated {pp.mean():.3f}, came true {oo.mean():.3f}")

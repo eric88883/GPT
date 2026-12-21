@@ -207,3 +207,33 @@ def target_table(pool: Pool, logp_so_far: np.ndarray, v: float, on_range: float,
     minute = len(logp_so_far) - 1
     cum, hi, lo = pool.remaining(minute, v, np.diff(logp_so_far), on_range)
     return null.target_table(cum, minute, levels, highs=hi, lows=lo)
+
+
+ROLL_WINDOW = 200   # sessions in the pool for live use: the most recent ones
+ROLL_STEP = 20      # how often the pool is rebuilt when scoring history
+
+
+def rolling(sessions, v: np.ndarray, fit_profile, start: int, fn, window: int = ROLL_WINDOW, step: int = ROLL_STEP):
+    """Score sessions from `start` on with a pool of the `window` sessions before each block.
+
+    This is how the baseline is used live: the pool is always recent history.
+    `fn(pool, block_sessions, block_v)` does the scoring; results are returned per block.
+    """
+    out = []
+    for a in range(start, sessions.n, step):
+        b = min(a + step, sessions.n)
+        lo = max(0, a - window)
+        past = sessions.slice(lo, a)
+        pool = fit(past, v[lo:a], fit_profile(past))
+        out.append(fn(pool, sessions.slice(a, b), v[a:b]))
+    return out
+
+
+def evaluate_rolling(sessions, v, fit_profile, start: int, **kw) -> Coverage:
+    parts = rolling(sessions, v, fit_profile, start, evaluate, **kw)
+    return Coverage(*(np.concatenate([getattr(p, k) for p in parts]) for k in ("cover50", "cover90", "crps")))
+
+
+def collect_rolling(sessions, v, fit_profile, start: int, window_minutes: int | None = None, **kw):
+    parts = rolling(sessions, v, fit_profile, start, lambda pool, s, vv: collect(pool, s, vv, window=window_minutes), **kw)
+    return np.concatenate([p[0] for p in parts]), np.concatenate([p[1] for p in parts]), sum(p[2] for p in parts)

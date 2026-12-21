@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import abstain, calibration, config as C, null, paths, scoring, shape, sim, wavelet
+from . import abstain, calibration, config as C, empirical, null, paths, scoring, shape, sim, wavelet
 
 TEMPLATE = Path(__file__).parent / "templates" / "session_view.html"
 DIAG_TEMPLATE = Path(__file__).parent / "templates" / "diagnostics.html"
@@ -59,10 +59,13 @@ def case_from_sessions(
     tb = scoring.tier_b(sc, sessions_per_year=block)
     ab = abstain.evaluate(oos, v[train:], w, err, model, ens, tb.passing_buckets)
 
-    # Target-odds calibration, for the odds as this case displays them.
+    # Where the model is the baseline, the page uses the empirical baseline (history rescaled
+    # to today), scored the way it is used: with a pool of the most recent sessions.
+    emp_cov = None
     if model.is_null:
-        cp, co, cn = calibration.collect(oos, v[train:], w, err)
-        calib_source = "baseline formula"
+        emp_cov = empirical.evaluate_rolling(s, v, paths.fit_profile, train)
+        cp, co, cn = empirical.collect_rolling(s, v, paths.fit_profile, train)
+        calib_source = "empirical baseline"
     else:
         stop = min(train + 500, s.n)
         part = s.slice(train, stop)
@@ -77,6 +80,9 @@ def case_from_sessions(
     )
 
     d = _pick_session(s, train) if session_index is None else session_index % s.n
+    lo_d = max(0, d - empirical.ROLL_WINDOW)
+    pool = empirical.fit(s.slice(lo_d, d), v[lo_d:d], paths.fit_profile(s.slice(lo_d, d)))
+    on_range = float(s.on_high[d] - s.on_low[d])
     logp, vd = s.logp[d], v[d]
     hi_series, lo_series = s.extremes()
     minute_r = s.minute_returns()[d]
@@ -85,7 +91,10 @@ def case_from_sessions(
     for b in range(C.BUCKETS):
         m = b * C.BUCKET_MINUTES
         mult = paths.vol_multiplier_posterior(minute_r[:m], vd, w, err)
-        up = shape.update(model, logp[: m + 1], vd, w, mult, n_sims=4000, seed=b)
+        if model.is_null:
+            up = empirical.update(pool, model.basis, logp[: m + 1], vd, w, on_range)
+        else:
+            up = shape.update(model, logp[: m + 1], vd, w, mult, n_sims=4000, seed=b)
         now = logp[m]
         untouched, touched = {}, {}
         for name, lv in levels_abs.items():
@@ -97,8 +106,11 @@ def case_from_sessions(
                 untouched[name] = lv - now
         rows, first = [], None
         if untouched:
-            sims = shape.simulate_minutes(model, logp[: m + 1], vd, w, mult, 3000, np.random.default_rng(1000 + b))
-            tt = null.target_table(sims, m, untouched)
+            if model.is_null:
+                tt = empirical.target_table(pool, logp[: m + 1], vd, on_range, untouched)
+            else:
+                sims = shape.simulate_minutes(model, logp[: m + 1], vd, w, mult, 3000, np.random.default_rng(1000 + b))
+                tt = null.target_table(sims, m, untouched)
             first = tt.first_touch
             for row in tt.rows:
                 by = {bk * C.BUCKET_MINUTES: p for bk, p in row.p_by_bucket.items()}
@@ -127,20 +139,23 @@ def case_from_sessions(
             targets=rows,
             first=None if first is None else {k: round(val, 3) for k, val in first.items()},
             lean=dict(decision=ln.decision, p=round(ln.p, 3), se=round(ln.se, 3), reason=ln.reason),
-            mult=[round(float(mult[0]), 4), round(float(mult[1]), 4)],  # for the in-page trade check
+            # For the in-page trade check: the factor that rescales each pool session to today.
+            scale=_r(np.exp(pool.log_scale(m, vd, minute_r[:m], on_range)), 4),
         ))
     return dict(
         label=label, note=note, banner=banner, kind=kind, day=day_label, block_name=block_name,
         path=_r(np.exp(logp), 1), snaps=snaps,
-        # Inputs for the in-page target-and-stop check, which runs the baseline in the browser.
-        v=round(float(vd), 6), profile=_r(w, 7),
+        # The pool of past sessions for the in-page target-and-stop check: one-minute log
+        # returns in millionths, one row per session.
+        pool=[[int(x) for x in row] for row in np.round(pool.r * 1e6).astype(int)],
         shapes=[_r(bv, 4) for bv in model.basis], shape_names=SHAPE_NAMES[: len(model.basis)],
         shape_share=_r(model.basis_share, 3),
         validation=dict(
             fit_sessions=train, scored_sessions=sc.n, years=tb.years, years_positive=tb.years_positive,
             shrinkage=model.lam, is_baseline=bool(model.is_null), tier_b=bool(tb.passed),
             skill=_r(100 * tb.crps.skill, 3), skill_lo=_r(100 * tb.crps.lo, 3), skill_hi=_r(100 * tb.crps.hi, 3),
-            cover50=_r(sc.cover50.mean(axis=0), 3), cover90=_r(sc.cover90.mean(axis=0), 3),
+            cover50=_r((emp_cov or sc).cover50.mean(axis=0), 3), cover90=_r((emp_cov or sc).cover90.mean(axis=0), 3),
+            baseline="history" if model.is_null else "shape model",
             lean_share=round(ab.share_shown, 4),
             lean_hit=None if np.isnan(ab.hit_rate) else round(ab.hit_rate, 3),
             calib=calib,
